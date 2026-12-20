@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Фрегат XVIII века — Blender 3D Анимация</title>
+  <meta name="theme-color" content="#0b1118" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <style>
+    :root {
+      --bg: #0b1118;
+      --card: #121b26;
+      --border: #223041;
+      --text: #e9eff7;
+      --muted: #8ea0b5;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --gold: #d9a441;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      min-height: 100%;
+    }
+    .wrap {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 14px 14px calc(24px + env(safe-area-inset-bottom));
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .title h1 {
+      margin: 0;
+      font-size: clamp(18px, 4.5vw, 24px);
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .title p {
+      margin: 2px 0 0;
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      margin-bottom: 12px;
+      scrollbar-width: none;
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tab-btn {
+      flex: 0 0 auto;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+    .tab-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .stage-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .media-box {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #060a0f;
+      overflow: hidden;
+    }
+    video, #ttImg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+    }
+    #ttStage {
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      cursor: grab;
+    }
+    #ttStage:active { cursor: grabbing; }
+    #ttImg {
+      pointer-events: none;
+      -webkit-user-drag: none;
+      transform-origin: center center;
+      transition: transform 0.12s ease-out;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: #1a2635;
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: 0.15s ease;
+    }
+    .btn:active { transform: scale(0.97); }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn.active {
+      background: var(--gold);
+      border-color: var(--gold);
+      color: #0b1118;
+    }
+
+    .overlay-top {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      pointer-events: none;
+    }
+    .overlay-top > * { pointer-events: auto; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: rgba(11, 17, 24, 0.78);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 10px;
+      padding: 3px;
+    }
+    .pill button {
+      border: none;
+      background: transparent;
+      color: var(--text);
+      padding: 6px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .pill button.active {
+      background: var(--accent);
+      color: #fff;
+    }
+    .badge {
+      background: rgba(11, 17, 24, 0.78);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 9px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+    }
+
+    .hint {
+      position: absolute;
+      bottom: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(11, 17, 24, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: var(--text);
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      pointer-events: none;
+      white-space: nowrap;
+      transition: opacity 0.3s ease;
+    }
+
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+    }
+    .g-item {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .g-item img {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      display: block;
+    }
+    .g-item .cap {
+      padding: 9px 12px;
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(4, 7, 11, 0.96);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 100%;
+      max-height: 90vh;
+      border-radius: 8px;
+      object-fit: contain;
+    }
+    .lb-close {
+      position: fixed;
+      top: calc(14px + env(safe-area-inset-top));
+      right: 14px;
+      background: rgba(255, 255, 255, 0.15);
+      color: #fff;
+      border: none;
+      border-radius: 999px;
+      width: 40px;
+      height: 40px;
+      font-size: 22px;
+      cursor: pointer;
+    }
+
+    footer {
+      margin-top: 16px;
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    footer a { color: #7bb3ff; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+
+    /* Fullscreen helper for 360 stage */
+    #ttStage:fullscreen,
+    #ttStage:-webkit-full-screen {
+      width: 100vw;
+      height: 100vh;
+      aspect-ratio: auto;
+      background: #060a0f;
+    }
+    #ttStage:fullscreen #ttImg,
+    #ttStage:-webkit-full-screen #ttImg {
+      object-fit: contain;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="title">
+        <h1>Фрегат XVIII века — Blender 4.0.2</h1>
+        <p>Полностью процедурная 3D-сцена: океан, паруса, качка, шторм и солнце</p>
+      </div>
+      <a class="btn" href="frigate_scene.py" download>Скачать .py</a>
+    </header>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="anim">Анимация 30 сек</button>
+      <button class="tab-btn" data-tab="turntable">360° обзор (Blender)</button>
+      <button class="tab-btn" data-tab="gallery">Рендеры Cycles</button>
+    </div>
+
+    <!-- TAB 1: FULL 30s BLENDER ANIMATION -->
+    <section id="panel-anim" class="panel active">
+      <div class="stage-card">
+        <div class="media-box">
+          <video
+            id="mainVideo"
+            src="media/frigate_30s.mp4"
+            poster="renders/storm_broadside.png"
+            controls
+            autoplay
+            muted
+            loop
+            playsinline
+            webkit-playsinline
+            preload="metadata"
+          ></video>
+        </div>
+        <div class="controls">
+          <div class="btn-row">
+            <button id="fsVideoBtn" class="btn primary">На весь экран</button>
+            <button id="playPauseBtn" class="btn">Пауза</button>
+            <button class="btn speed-btn" data-speed="0.5">0.5×</button>
+            <button class="btn speed-btn active" data-speed="1">1×</button>
+            <button class="btn speed-btn" data-speed="1.5">1.5×</button>
+          </div>
+          <a class="btn" href="media/frigate_30s.mp4" download>Скачать MP4</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: REAL 360° BLENDER TURNTABLE -->
+    <section id="panel-turntable" class="panel">
+      <div class="stage-card">
+        <div id="ttStage" class="media-box">
+          <img id="ttImg" src="frames/storm_04.jpg" alt="Blender 360 view" />
+          <div class="overlay-top">
+            <div class="pill">
+              <button class="w-btn active" data-w="storm">Шторм</button>
+              <button class="w-btn" data-w="sunny">Солнце</button>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <span id="degLabel" class="badge">90°</span>
+              <button id="spinBtn" class="btn" style="padding:6px 10px; font-size:12px;">Пауза</button>
+            </div>
+          </div>
+          <div id="ttHint" class="hint">Тяни пальцем влево/вправо — 360° Blender</div>
+        </div>
+        <div class="controls">
+          <div class="btn-row">
+            <button id="fsTtBtn" class="btn primary">На весь экран</button>
+            <button class="btn a-btn" data-idx="0">Нос</button>
+            <button class="btn a-btn" data-idx="4">Правый</button>
+            <button class="btn a-btn" data-idx="8">Корма</button>
+            <button class="btn a-btn" data-idx="12">Левый</button>
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted);">
+            Зум
+            <input id="zoomRange" type="range" min="1" max="2.4" step="0.05" value="1" style="width:100px;" />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: CYCLES GALLERY -->
+    <section id="panel-gallery" class="panel">
+      <div class="gallery">
+        <div class="g-item" data-full="renders/storm_broadside.png">
+          <img src="renders/storm_broadside.png" alt="Шторм — бортовой профиль" loading="lazy" />
+          <div class="cap">Шторм — бортовой профиль (Cycles, AgX)</div>
+        </div>
+        <div class="g-item" data-full="renders/sunny_high.png">
+          <img src="renders/sunny_high.png" alt="Ясный день — вид сверху" loading="lazy" />
+          <div class="cap">Ясный день — верхний 3/4 ракурс (Cycles)</div>
+        </div>
+        <div class="g-item" data-full="renders/sunny_bow.png">
+          <img src="renders/sunny_bow.png" alt="Нос, бушприт и кливера" loading="lazy" />
+          <div class="cap">Наезд на нос, бушприт и кливера (Cycles)</div>
+        </div>
+        <div class="g-item" data-full="renders/storm_stern.png">
+          <img src="renders/storm_stern.png" alt="Кормовая галерея и флаг" loading="lazy" />
+          <div class="cap">Кормовая галерея, Red Ensign и след (Cycles)</div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>Blender 4.0.2 · Cycles &amp; EEVEE · Procedural Python API</span>
+      <a href="https://github.com/dowgewq-lang/frigate-3d-showcase" target="_blank" rel="noopener">GitHub Repository</a>
+    </footer>
+  </div>
+
+  <!-- Lightbox for Cycles images -->
+  <div id="lightbox" class="lightbox">
+    <button id="lbClose" class="lb-close" aria-label="Закрыть">&times;</button>
+    <img id="lbImg" src="" alt="" />
+  </div>
+
+  <script>
+    (function () {
+      "use strict";
+
+      // Tabs
+      var tabBtns = document.querySelectorAll(".tab-btn");
+      var panels = document.querySelectorAll(".panel");
+      tabBtns.forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var id = btn.dataset.tab;
+          tabBtns.forEach(function (b) { b.classList.toggle("active", b === btn); });
+          panels.forEach(function (p) { p.classList.toggle("active", p.id === "panel-" + id); });
+        });
+      });
+
+      // Video controls + iOS Safari Fullscreen support
+      var video = document.getElementById("mainVideo");
+      var fsVideoBtn = document.getElementById("fsVideoBtn");
+      var playPauseBtn = document.getElementById("playPauseBtn");
+
+      fsVideoBtn.addEventListener("click", function () {
+        if (video.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+        } else if (video.requestFullscreen) {
+          video.requestFullscreen();
+        } else if (video.webkitRequestFullscreen) {
+          video.webkitRequestFullscreen();
+        }
+      });
+
+      playPauseBtn.addEventListener("click", function () {
+        if (video.paused) {
+          video.play();
+        } else {
+          video.pause();
+        }
+      });
+      video.addEventListener("play", function () { playPauseBtn.textContent = "Пауза"; });
+      video.addEventListener("pause", function () { playPauseBtn.textContent = "Играть"; });
+
+      document.querySelectorAll(".speed-btn").forEach(function (b) {
+        b.addEventListener("click", function () {
+          video.playbackRate = Number(b.dataset.speed);
+          document.querySelectorAll(".speed-btn").forEach(function (x) { x.classList.remove("active"); });
+          b.classList.add("active");
+        });
+      });
+
+      // 360° Real Blender Turntable
+      var N = 16;
+      var weather = "storm";
+      var indexFloat = 4.0;
+      var spinning = true;
+      var dragging = false;
+      var lastX = 0;
+      var velocity = 0;
+      var zoom = 1.0;
+      var curIdx = -1;
+      var curW = "";
+
+      var ttStage = document.getElementById("ttStage");
+      var ttImg = document.getElementById("ttImg");
+      var degLabel = document.getElementById("degLabel");
+      var spinBtn = document.getElementById("spinBtn");
+      var zoomRange = document.getElementById("zoomRange");
+      var ttHint = document.getElementById("ttHint");
+      var fsTtBtn = document.getElementById("fsTtBtn");
+
+      function frameUrl(w, i) {
+        return "frames/" + w + "_" + String(i).padStart(2, "0") + ".jpg";
+      }
+
+      // Lazy preload when user opens the 360° tab or starts interacting
+      var preloaded = false;
+      function preloadAll() {
+        if (preloaded) return;
+        preloaded = true;
+        ["storm", "sunny"].forEach(function (w) {
+          for (var i = 0; i < N; i++) {
+            var im = new Image();
+            im.src = frameUrl(w, i);
+          }
+        });
+      }
+      document.querySelector('[data-tab="turntable"]').addEventListener("click", preloadAll);
+
+      function normIdx(x) {
+        return ((Math.round(x) % N) + N) % N;
+      }
+
+      function renderTT() {
+        var idx = normIdx(indexFloat);
+        if (idx !== curIdx || weather !== curW) {
+          ttImg.src = frameUrl(weather, idx);
+          curIdx = idx;
+          curW = weather;
+          degLabel.textContent = (Math.round((idx / N) * 360) % 360) + "°";
+        }
+        ttImg.style.transform = zoom > 1.01 ? "scale(" + zoom.toFixed(2) + ")" : "scale(1)";
+      }
+
+      document.querySelectorAll(".w-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          preloadAll();
+          weather = btn.dataset.w;
+          document.querySelectorAll(".w-btn").forEach(function (x) {
+            x.classList.toggle("active", x === btn);
+          });
+          renderTT();
+        });
+      });
+
+      document.querySelectorAll(".a-btn").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          preloadAll();
+          spinning = false;
+          velocity = 0;
+          indexFloat = Number(btn.dataset.idx);
+          spinBtn.textContent = "Крутить";
+          ttHint.style.opacity = "0";
+          renderTT();
+        });
+      });
+
+      spinBtn.addEventListener("click", function () {
+        preloadAll();
+        spinning = !spinning;
+        velocity = 0;
+        spinBtn.textContent = spinning ? "Пауза" : "Крутить";
+        ttHint.style.opacity = "0";
+      });
+
+      zoomRange.addEventListener("input", function () {
+        zoom = Number(zoomRange.value);
+        renderTT();
+      });
+
+      fsTtBtn.addEventListener("click", function () {
+        preloadAll();
+        if (ttStage.requestFullscreen) {
+          ttStage.requestFullscreen();
+        } else if (ttStage.webkitRequestFullscreen) {
+          ttStage.webkitRequestFullscreen();
+        }
+      });
+
+      ttStage.addEventListener("pointerdown", function (e) {
+        if (e.target.closest("button") || e.target.closest("input")) return;
+        preloadAll();
+        dragging = true;
+        spinning = false;
+        velocity = 0;
+        lastX = e.clientX;
+        spinBtn.textContent = "Крутить";
+        ttHint.style.opacity = "0";
+        try { ttStage.setPointerCapture(e.pointerId); } catch (_) {}
+      });
+      ttStage.addEventListener("pointermove", function (e) {
+        if (!dragging) return;
+        var dx = e.clientX - lastX;
+        lastX = e.clientX;
+        var step = -dx * (N / Math.max(240, ttStage.clientWidth)) * 0.95;
+        indexFloat += step;
+        velocity = step;
+        renderTT();
+      });
+      function stopDrag() { dragging = false; }
+      ttStage.addEventListener("pointerup", stopDrag);
+      ttStage.addEventListener("pointercancel", stopDrag);
+
+      var lastT = performance.now();
+      function tick(now) {
+        var dt = Math.min(0.05, (now - lastT) * 0.001);
+        lastT = now;
+        var ttActive = document.getElementById("panel-turntable").classList.contains("active");
+        if (ttActive && !dragging) {
+          if (spinning) {
+            indexFloat += dt * 1.45;
+          } else if (Math.abs(velocity) > 0.002) {
+            indexFloat += velocity;
+            velocity *= 0.9;
+          }
+          renderTT();
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+
+      // Lightbox for Cycles Gallery
+      var lightbox = document.getElementById("lightbox");
+      var lbImg = document.getElementById("lbImg");
+      var lbClose = document.getElementById("lbClose");
+      document.querySelectorAll(".g-item").forEach(function (item) {
+        item.addEventListener("click", function () {
+          lbImg.src = item.dataset.full;
+          lightbox.classList.add("open");
+        });
+      });
+      lbClose.addEventListener("click", function () { lightbox.classList.remove("open"); });
+      lightbox.addEventListener("click", function (e) {
+        if (e.target === lightbox) lightbox.classList.remove("open");
+      });
+    })();
+  </script>
+</body>
+</html>
