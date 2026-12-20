@@ -23,8 +23,8 @@ from mathutils import Vector, Matrix, Euler
 # 1. CONFIGURATION
 # ==============================================================================
 CONFIG = {
-    "WEATHER_PRESET": "STORM",         # "STORM" или "SUNNY"
-    "ANIMATE_WEATHER_SWITCH": True,    # Плавный переход STORM -> SUNNY -> STORM на таймлайне
+    "WEATHER_PRESET": "STORM",         # Только мрачная кинематографичная штормовая атмосфера
+    "ANIMATE_WEATHER_SWITCH": False,   # Отключено — без перехода в солнечный режим
     "TOTAL_FRAMES": 480,               # 20 секунд при 24 fps
     "FPS": 24,
     "RENDER_ENGINE": "CYCLES",         # "CYCLES" или "BLENDER_EEVEE_NEXT"
@@ -33,11 +33,13 @@ CONFIG = {
     "RENDER_RES_X": 1280,
     "RENDER_RES_Y": 720,
     "SHIP_SCALE": 1.0,                 # Реальный масштаб: длина ~28 м, ширина ~7.6 м, грот-мачта ~27 м
-    "OCEAN_SIZE": 320.0,               # Размер детальной зоны океана (м)
+    "OCEAN_SIZE": 380.0,               # Размер детальной зоны океана (м)
     "OCEAN_VIEWPORT_RES": 10,
     "OCEAN_RENDER_RES": 18,
-    "WIND_STRENGTH": 1.0,
+    "WIND_STRENGTH": 1.25,
     "YARD_BRACE_DEG": 21.0,            # Поворот реев по ветру (градусы)
+    "CAMERA_LENS_MM": 58.0,            # Кинематографичный телеобъектив 50-65 мм для чувства масштаба
+    "USE_VOLUMETRIC_FOG": True,        # Ограниченный по дистанции объёмный туман в World Shader
     "SAVE_BLEND_PATH": "",             # Опционально: путь для сохранения .blend (например "/tmp/frigate.blend")
 }
 
@@ -233,275 +235,428 @@ def _new_material(name: str):
 
 
 def build_materials() -> dict:
-    log_step("Materials", "Building procedural PBR material library")
+    log_step("Materials", "Building weathered storm PBR material library (desaturated, wet, AO-grounded)")
     mats = {}
 
     # ------------------------------------------------------------------
-    # 1. Mat_Hull_DarkOak — Tarred dark oak with waterline wet coat & AO
+    # 1. Mat_Hull_DarkOak — Wet tarred oak planks, deep AO, waterline grime & clearcoat
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Hull_DarkOak")
     tex_coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
-    mapping.inputs["Scale"].default_value = (1.5, 0.35, 3.2)
+    mapping.inputs["Scale"].default_value = (1.6, 0.30, 3.6)
     nt.links.new(tex_coord.outputs["Object"], mapping.inputs["Vector"])
+
+    # Horizontal planking courses + wood grain
+    plank_brick = nt.nodes.new("ShaderNodeTexBrick")
+    plank_brick.offset = 0.5
+    plank_brick.inputs["Scale"].default_value = 1.0
+    plank_brick.inputs["Brick Width"].default_value = 3.2
+    plank_brick.inputs["Row Height"].default_value = 0.28
+    plank_brick.inputs["Mortar Size"].default_value = 0.015
+    plank_brick.inputs["Mortar Smooth"].default_value = 0.25
+    plank_brick.inputs["Color1"].default_value = (0.026, 0.018, 0.013, 1.0)
+    plank_brick.inputs["Color2"].default_value = (0.015, 0.010, 0.008, 1.0)
+    plank_brick.inputs["Mortar"].default_value = (0.005, 0.004, 0.003, 1.0)
+    # Feed Y (length) and Z (height) into Brick X/Y for horizontal hull strakes
+    sep_obj = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tex_coord.outputs["Object"], sep_obj.inputs["Vector"])
+    comb_yz = nt.nodes.new("ShaderNodeCombineXYZ")
+    nt.links.new(sep_obj.outputs["Y"], comb_yz.inputs["X"])
+    nt.links.new(sep_obj.outputs["Z"], comb_yz.inputs["Y"])
+    nt.links.new(comb_yz.outputs["Vector"], plank_brick.inputs["Vector"])
 
     wave = nt.nodes.new("ShaderNodeTexWave")
     wave.wave_type = 'BANDS'
     wave.bands_direction = 'Z'
-    wave.inputs["Scale"].default_value = 3.5
-    wave.inputs["Distortion"].default_value = 6.5
-    wave.inputs["Detail"].default_value = 6.0
+    wave.inputs["Scale"].default_value = 4.2
+    wave.inputs["Distortion"].default_value = 7.5
+    wave.inputs["Detail"].default_value = 8.0
     nt.links.new(mapping.outputs["Vector"], wave.inputs["Vector"])
 
     noise = nt.nodes.new("ShaderNodeTexNoise")
-    noise.inputs["Scale"].default_value = 18.0
-    noise.inputs["Detail"].default_value = 8.0
-    noise.inputs["Roughness"].default_value = 0.65
+    noise.inputs["Scale"].default_value = 24.0
+    noise.inputs["Detail"].default_value = 10.0
+    noise.inputs["Roughness"].default_value = 0.72
     nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+
+    # Vertical rain & salt-runoff grime streaks
+    mp_streak = nt.nodes.new("ShaderNodeMapping")
+    mp_streak.inputs["Scale"].default_value = (3.5, 3.5, 0.45)
+    nt.links.new(tex_coord.outputs["Object"], mp_streak.inputs["Vector"])
+    n_streak = nt.nodes.new("ShaderNodeTexNoise")
+    n_streak.inputs["Scale"].default_value = 2.8
+    n_streak.inputs["Detail"].default_value = 7.0
+    n_streak.inputs["Roughness"].default_value = 0.68
+    nt.links.new(mp_streak.outputs["Vector"], n_streak.inputs["Vector"])
 
     mix_grain = nt.nodes.new("ShaderNodeMix")
     mix_grain.data_type = 'FLOAT'
-    mix_grain.inputs["Factor"].default_value = 0.45
+    mix_grain.inputs["Factor"].default_value = 0.48
     nt.links.new(wave.outputs["Fac"], mix_grain.inputs["A"])
     nt.links.new(noise.outputs["Fac"], mix_grain.inputs["B"])
 
-    ramp_col = nt.nodes.new("ShaderNodeValToRGB")
-    ramp_col.color_ramp.elements[0].position = 0.15
-    ramp_col.color_ramp.elements[0].color = (0.018, 0.012, 0.009, 1.0)
-    ramp_col.color_ramp.elements[1].position = 0.85
-    ramp_col.color_ramp.elements[1].color = (0.062, 0.038, 0.024, 1.0)
-    nt.links.new(mix_grain.outputs["Result"], ramp_col.inputs["Fac"])
+    # Combine plank seams + wood grain for deep relief
+    mix_relief = nt.nodes.new("ShaderNodeMix")
+    mix_relief.data_type = 'FLOAT'
+    mix_relief.inputs["Factor"].default_value = 0.45
+    nt.links.new(plank_brick.outputs["Fac"], mix_relief.inputs["A"])
+    nt.links.new(mix_grain.outputs["Result"], mix_relief.inputs["B"])
+
+    # Darken & add damp greenish-black waterline grime near Z < 2.2m
+    wet_map = nt.nodes.new("ShaderNodeMapRange")
+    wet_map.clamp = True
+    wet_map.inputs["From Min"].default_value = -0.4
+    wet_map.inputs["From Max"].default_value = 2.6
+    wet_map.inputs["To Min"].default_value = 0.96
+    wet_map.inputs["To Max"].default_value = 0.24
+    nt.links.new(sep_obj.outputs["Z"], wet_map.inputs["Value"])
+
+    mix_grime = nt.nodes.new("ShaderNodeMix")
+    mix_grime.data_type = 'RGBA'
+    mix_grime.inputs["B"].default_value = (0.008, 0.011, 0.009, 1.0)
+    grime_fac = nt.nodes.new("ShaderNodeMath")
+    grime_fac.operation = 'MULTIPLY'
+    nt.links.new(wet_map.outputs["Result"], grime_fac.inputs[0])
+    nt.links.new(n_streak.outputs["Fac"], grime_fac.inputs[1])
+    nt.links.new(grime_fac.outputs["Value"], mix_grime.inputs["Factor"])
+    nt.links.new(plank_brick.outputs["Color"], mix_grime.inputs["A"])
 
     ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
-    ao.inputs["Distance"].default_value = 0.8
-    nt.links.new(ramp_col.outputs["Color"], ao.inputs["Color"])
+    ao.inputs["Distance"].default_value = 1.35
+    nt.links.new(mix_grime.outputs["Result"], ao.inputs["Color"])
 
     mix_ao = nt.nodes.new("ShaderNodeMix")
     mix_ao.data_type = 'RGBA'
     mix_ao.blend_type = 'MULTIPLY'
-    mix_ao.inputs["Factor"].default_value = 0.65
-    nt.links.new(ramp_col.outputs["Color"], mix_ao.inputs["A"])
+    mix_ao.inputs["Factor"].default_value = 0.85
+    nt.links.new(mix_grime.outputs["Result"], mix_ao.inputs["A"])
     nt.links.new(ao.outputs["AO"], mix_ao.inputs["B"])
     nt.links.new(mix_ao.outputs["Result"], bsdf.inputs["Base Color"])
 
-    # Waterline wet sheen (Coat Weight + lower Roughness near Z <= 1.6m)
-    sep_xyz = nt.nodes.new("ShaderNodeSeparateXYZ")
-    nt.links.new(tex_coord.outputs["Object"], sep_xyz.inputs["Vector"])
-    wet_map = nt.nodes.new("ShaderNodeMapRange")
-    wet_map.clamp = True
-    wet_map.inputs["From Min"].default_value = -0.5
-    wet_map.inputs["From Max"].default_value = 2.2
-    wet_map.inputs["To Min"].default_value = 0.92
-    wet_map.inputs["To Max"].default_value = 0.12
-    nt.links.new(sep_xyz.outputs["Z"], wet_map.inputs["Value"])
     if "Coat Weight" in bsdf.inputs:
         nt.links.new(wet_map.outputs["Result"], bsdf.inputs["Coat Weight"])
-    set_bsdf_input(bsdf, "Coat Roughness", 0.14)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.48)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.11)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.52)
 
     rough_map = nt.nodes.new("ShaderNodeMapRange")
     rough_map.clamp = True
     rough_map.inputs["From Min"].default_value = 0.0
     rough_map.inputs["From Max"].default_value = 1.0
-    rough_map.inputs["To Min"].default_value = 0.72
-    rough_map.inputs["To Max"].default_value = 0.24
+    rough_map.inputs["To Min"].default_value = 0.78
+    rough_map.inputs["To Max"].default_value = 0.22
     nt.links.new(wet_map.outputs["Result"], rough_map.inputs["Value"])
     nt.links.new(rough_map.outputs["Result"], bsdf.inputs["Roughness"])
 
     bump = nt.nodes.new("ShaderNodeBump")
-    bump.inputs["Strength"].default_value = 0.28
-    bump.inputs["Distance"].default_value = 0.02
-    nt.links.new(mix_grain.outputs["Result"], bump.inputs["Height"])
+    bump.inputs["Strength"].default_value = 0.46
+    bump.inputs["Distance"].default_value = 0.025
+    nt.links.new(mix_relief.outputs["Result"], bump.inputs["Height"])
     nt.links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     mats["Mat_Hull_DarkOak"] = mat
 
     # ------------------------------------------------------------------
-    # 1b. Mat_Hull_Copper — Weathered dark copper sheathing below waterline
+    # 1b. Mat_Hull_Copper — Salt-oxidized dark copper/verdigris below waterline
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Hull_Copper")
     tc = nt.nodes.new("ShaderNodeTexCoord")
     n_cop = nt.nodes.new("ShaderNodeTexNoise")
-    n_cop.inputs["Scale"].default_value = 6.5
-    n_cop.inputs["Detail"].default_value = 8.0
+    n_cop.inputs["Scale"].default_value = 7.5
+    n_cop.inputs["Detail"].default_value = 9.0
     nt.links.new(tc.outputs["Object"], n_cop.inputs["Vector"])
     rc = nt.nodes.new("ShaderNodeValToRGB")
     rc.color_ramp.elements[0].position = 0.25
-    rc.color_ramp.elements[0].color = (0.045, 0.032, 0.022, 1.0)
+    rc.color_ramp.elements[0].color = (0.018, 0.024, 0.019, 1.0)  # Dark marine algae/patina
     rc.color_ramp.elements[1].position = 0.78
-    rc.color_ramp.elements[1].color = (0.11, 0.055, 0.032, 1.0)
+    rc.color_ramp.elements[1].color = (0.055, 0.032, 0.020, 1.0)  # Aged dark wet copper
     nt.links.new(n_cop.outputs["Fac"], rc.inputs["Fac"])
     nt.links.new(rc.outputs["Color"], bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Metallic", 0.55)
-    set_bsdf_input(bsdf, "Roughness", 0.32)
-    set_bsdf_input(bsdf, "Coat Weight", 0.85)
-    set_bsdf_input(bsdf, "Coat Roughness", 0.1)
+    set_bsdf_input(bsdf, "Metallic", 0.42)
+    set_bsdf_input(bsdf, "Roughness", 0.36)
+    set_bsdf_input(bsdf, "Coat Weight", 0.95)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.08)
+    bmp = nt.nodes.new("ShaderNodeBump")
+    bmp.inputs["Strength"].default_value = 0.30
+    bmp.inputs["Distance"].default_value = 0.015
+    nt.links.new(n_cop.outputs["Fac"], bmp.inputs["Height"])
+    nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
     mats["Mat_Hull_Copper"] = mat
 
     # ------------------------------------------------------------------
-    # 2. Mat_Hull_Ochre — Historical Nelson ochre / mustard gun-deck band
+    # 2. Mat_Hull_Ochre — Faded, salt-stained, rain-streaked ochre stripe (non-toy!)
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Hull_Ochre")
     tc = nt.nodes.new("ShaderNodeTexCoord")
-    mp = nt.nodes.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = (1.2, 0.5, 4.0)
-    nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+    sep_o = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tc.outputs["Object"], sep_o.inputs["Vector"])
+    comb_oyz = nt.nodes.new("ShaderNodeCombineXYZ")
+    nt.links.new(sep_o.outputs["Y"], comb_oyz.inputs["X"])
+    nt.links.new(sep_o.outputs["Z"], comb_oyz.inputs["Y"])
 
-    n1 = nt.nodes.new("ShaderNodeTexNoise")
-    n1.inputs["Scale"].default_value = 12.0
-    n1.inputs["Detail"].default_value = 7.0
-    n1.inputs["Roughness"].default_value = 0.65
-    nt.links.new(mp.outputs["Vector"], n1.inputs["Vector"])
+    # Horizontal plank seams underneath painted ochre
+    obrick = nt.nodes.new("ShaderNodeTexBrick")
+    obrick.offset = 0.5
+    obrick.inputs["Scale"].default_value = 1.0
+    obrick.inputs["Brick Width"].default_value = 3.2
+    obrick.inputs["Row Height"].default_value = 0.28
+    obrick.inputs["Mortar Size"].default_value = 0.014
+    obrick.inputs["Mortar Smooth"].default_value = 0.25
+    obrick.inputs["Color1"].default_value = (1.0, 1.0, 1.0, 1.0)
+    obrick.inputs["Color2"].default_value = (0.86, 0.84, 0.80, 1.0)
+    obrick.inputs["Mortar"].default_value = (0.18, 0.14, 0.10, 1.0)
+    nt.links.new(comb_oyz.outputs["Vector"], obrick.inputs["Vector"])
 
+    # Vertical rain/gunpowder soot streaks
+    mp_ost = nt.nodes.new("ShaderNodeMapping")
+    mp_ost.inputs["Scale"].default_value = (2.8, 2.8, 0.38)
+    nt.links.new(tc.outputs["Object"], mp_ost.inputs["Vector"])
+    n_ost = nt.nodes.new("ShaderNodeTexNoise")
+    n_ost.inputs["Scale"].default_value = 3.4
+    n_ost.inputs["Detail"].default_value = 9.0
+    n_ost.inputs["Roughness"].default_value = 0.72
+    nt.links.new(mp_ost.outputs["Vector"], n_ost.inputs["Vector"])
+
+    # Desaturated, muted historic ochre (weathered buff-ochre, never bright yellow)
     ramp = nt.nodes.new("ShaderNodeValToRGB")
-    ramp.color_ramp.elements[0].position = 0.2
-    ramp.color_ramp.elements[0].color = (0.34, 0.20, 0.045, 1.0)
-    ramp.color_ramp.elements[1].position = 0.82
-    ramp.color_ramp.elements[1].color = (0.62, 0.42, 0.11, 1.0)
-    nt.links.new(n1.outputs["Fac"], ramp.inputs["Fac"])
-    nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+    ramp.color_ramp.elements[0].position = 0.22
+    ramp.color_ramp.elements[0].color = (0.145, 0.102, 0.044, 1.0)
+    ramp.color_ramp.elements[1].position = 0.80
+    ramp.color_ramp.elements[1].color = (0.31, 0.225, 0.095, 1.0)
+    nt.links.new(n_ost.outputs["Fac"], ramp.inputs["Fac"])
+
+    mix_op = nt.nodes.new("ShaderNodeMix")
+    mix_op.data_type = 'RGBA'
+    mix_op.blend_type = 'MULTIPLY'
+    mix_op.inputs["Factor"].default_value = 0.75
+    nt.links.new(ramp.outputs["Color"], mix_op.inputs["A"])
+    nt.links.new(obrick.outputs["Color"], mix_op.inputs["B"])
+
+    ao_o = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao_o.inputs["Distance"].default_value = 1.25
+    nt.links.new(mix_op.outputs["Result"], ao_o.inputs["Color"])
+
+    mix_oao = nt.nodes.new("ShaderNodeMix")
+    mix_oao.data_type = 'RGBA'
+    mix_oao.blend_type = 'MULTIPLY'
+    mix_oao.inputs["Factor"].default_value = 0.85
+    nt.links.new(mix_op.outputs["Result"], mix_oao.inputs["A"])
+    nt.links.new(ao_o.outputs["AO"], mix_oao.inputs["B"])
+    nt.links.new(mix_oao.outputs["Result"], bsdf.inputs["Base Color"])
+
+    # Wet spray & worn paint roughness
+    wet_o = nt.nodes.new("ShaderNodeMapRange")
+    wet_o.clamp = True
+    wet_o.inputs["From Min"].default_value = 0.6
+    wet_o.inputs["From Max"].default_value = 2.8
+    wet_o.inputs["To Min"].default_value = 0.72
+    wet_o.inputs["To Max"].default_value = 0.22
+    nt.links.new(sep_o.outputs["Z"], wet_o.inputs["Value"])
+    if "Coat Weight" in bsdf.inputs:
+        nt.links.new(wet_o.outputs["Result"], bsdf.inputs["Coat Weight"])
+    set_bsdf_input(bsdf, "Coat Roughness", 0.16)
 
     rmap = nt.nodes.new("ShaderNodeMapRange")
-    rmap.inputs["To Min"].default_value = 0.45
-    rmap.inputs["To Max"].default_value = 0.75
-    nt.links.new(n1.outputs["Fac"], rmap.inputs["Value"])
+    rmap.inputs["To Min"].default_value = 0.42
+    rmap.inputs["To Max"].default_value = 0.84
+    nt.links.new(n_ost.outputs["Fac"], rmap.inputs["Value"])
     nt.links.new(rmap.outputs["Result"], bsdf.inputs["Roughness"])
-    set_bsdf_input(bsdf, "Coat Weight", 0.18)
-    set_bsdf_input(bsdf, "Coat Roughness", 0.22)
+
+    mix_ob = nt.nodes.new("ShaderNodeMix")
+    mix_ob.data_type = 'FLOAT'
+    mix_ob.inputs["Factor"].default_value = 0.45
+    nt.links.new(obrick.outputs["Fac"], mix_ob.inputs["A"])
+    nt.links.new(n_ost.outputs["Fac"], mix_ob.inputs["B"])
 
     bmp = nt.nodes.new("ShaderNodeBump")
-    bmp.inputs["Strength"].default_value = 0.18
-    bmp.inputs["Distance"].default_value = 0.015
-    nt.links.new(n1.outputs["Fac"], bmp.inputs["Height"])
+    bmp.inputs["Strength"].default_value = 0.38
+    bmp.inputs["Distance"].default_value = 0.02
+    nt.links.new(mix_ob.outputs["Result"], bmp.inputs["Height"])
     nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
     mats["Mat_Hull_Ochre"] = mat
 
     # ------------------------------------------------------------------
-    # 3. Mat_Deck_Teak — Sun-bleached planked teak deck with caulked seams
+    # 3. Mat_Deck_Teak — Rain-soaked dark weathered teak planks with AO & wet puddles
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Deck_Teak")
     tc = nt.nodes.new("ShaderNodeTexCoord")
-    mp = nt.nodes.new("ShaderNodeMapping")
-    mp.inputs["Scale"].default_value = (1.0, 1.0, 1.0)
-    nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
 
     brick = nt.nodes.new("ShaderNodeTexBrick")
     brick.offset = 0.5
     brick.inputs["Scale"].default_value = 1.0
-    brick.inputs["Brick Width"].default_value = 0.24
-    brick.inputs["Row Height"].default_value = 3.8
-    brick.inputs["Mortar Size"].default_value = 0.014
-    brick.inputs["Mortar Smooth"].default_value = 0.15
-    brick.inputs["Color1"].default_value = (0.28, 0.20, 0.12, 1.0)
-    brick.inputs["Color2"].default_value = (0.19, 0.13, 0.075, 1.0)
-    brick.inputs["Mortar"].default_value = (0.025, 0.02, 0.015, 1.0)
-    nt.links.new(mp.outputs["Vector"], brick.inputs["Vector"])
+    brick.inputs["Brick Width"].default_value = 0.22
+    brick.inputs["Row Height"].default_value = 3.6
+    brick.inputs["Mortar Size"].default_value = 0.016
+    brick.inputs["Mortar Smooth"].default_value = 0.20
+    brick.inputs["Color1"].default_value = (0.145, 0.112, 0.078, 1.0)
+    brick.inputs["Color2"].default_value = (0.088, 0.066, 0.045, 1.0)
+    brick.inputs["Mortar"].default_value = (0.012, 0.010, 0.008, 1.0)
+    nt.links.new(tc.outputs["Object"], brick.inputs["Vector"])
 
     n_wet = nt.nodes.new("ShaderNodeTexNoise")
-    n_wet.inputs["Scale"].default_value = 0.35
-    n_wet.inputs["Detail"].default_value = 5.0
+    n_wet.inputs["Scale"].default_value = 0.45
+    n_wet.inputs["Detail"].default_value = 7.0
     nt.links.new(tc.outputs["Object"], n_wet.inputs["Vector"])
 
-    nt.links.new(brick.outputs["Color"], bsdf.inputs["Base Color"])
+    ao_d = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao_d.inputs["Distance"].default_value = 1.2
+    nt.links.new(brick.outputs["Color"], ao_d.inputs["Color"])
+    mix_dao = nt.nodes.new("ShaderNodeMix")
+    mix_dao.data_type = 'RGBA'
+    mix_dao.blend_type = 'MULTIPLY'
+    mix_dao.inputs["Factor"].default_value = 0.80
+    nt.links.new(brick.outputs["Color"], mix_dao.inputs["A"])
+    nt.links.new(ao_d.outputs["AO"], mix_dao.inputs["B"])
+    nt.links.new(mix_dao.outputs["Result"], bsdf.inputs["Base Color"])
+
     rmap = nt.nodes.new("ShaderNodeMapRange")
-    rmap.inputs["To Min"].default_value = 0.32
-    rmap.inputs["To Max"].default_value = 0.72
+    rmap.inputs["To Min"].default_value = 0.14
+    rmap.inputs["To Max"].default_value = 0.62
     nt.links.new(n_wet.outputs["Fac"], rmap.inputs["Value"])
     nt.links.new(rmap.outputs["Result"], bsdf.inputs["Roughness"])
-    set_bsdf_input(bsdf, "Coat Weight", 0.25)
-    set_bsdf_input(bsdf, "Coat Roughness", 0.18)
+    set_bsdf_input(bsdf, "Coat Weight", 0.62)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.10)
 
     bmp = nt.nodes.new("ShaderNodeBump")
-    bmp.inputs["Strength"].default_value = 0.32
-    bmp.inputs["Distance"].default_value = 0.012
+    bmp.inputs["Strength"].default_value = 0.42
+    bmp.inputs["Distance"].default_value = 0.015
     nt.links.new(brick.outputs["Fac"], bmp.inputs["Height"])
     nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
     mats["Mat_Deck_Teak"] = mat
 
     # ------------------------------------------------------------------
-    # 4. Mat_Sail_Canvas — Heavy unbleached canvas with seams + translucency
+    # 4. Mat_Sail_Canvas — Coarse damp storm hemp canvas, stains, AO folds & subtle rim glow
     # ------------------------------------------------------------------
     mat, nt, bsdf, out = _new_material("Mat_Sail_Canvas")
     tc = nt.nodes.new("ShaderNodeTexCoord")
-
-    # Vertical cloth panel seams along UV.x
     sep_uv = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(tc.outputs["UV"], sep_uv.inputs["Vector"])
 
-    seam_wave = nt.nodes.new("ShaderNodeTexWave")
-    seam_wave.wave_type = 'BANDS'
-    seam_wave.bands_direction = 'X'
-    seam_wave.wave_profile = 'SAW'
-    seam_wave.inputs["Scale"].default_value = 6.5
-    seam_wave.inputs["Distortion"].default_value = 0.2
-    nt.links.new(tc.outputs["UV"], seam_wave.inputs["Vector"])
+    # Vertical cloth panel seams (UV.x) + horizontal reef bands (UV.y)
+    seam_x = nt.nodes.new("ShaderNodeTexWave")
+    seam_x.wave_type = 'BANDS'
+    seam_x.bands_direction = 'X'
+    seam_x.wave_profile = 'SAW'
+    seam_x.inputs["Scale"].default_value = 7.0
+    seam_x.inputs["Distortion"].default_value = 0.35
+    nt.links.new(tc.outputs["UV"], seam_x.inputs["Vector"])
+
+    seam_y = nt.nodes.new("ShaderNodeTexWave")
+    seam_y.wave_type = 'BANDS'
+    seam_y.bands_direction = 'Y'
+    seam_y.wave_profile = 'SAW'
+    seam_y.inputs["Scale"].default_value = 2.6
+    seam_y.inputs["Distortion"].default_value = 0.25
+    nt.links.new(tc.outputs["UV"], seam_y.inputs["Vector"])
+
+    seam_comb = nt.nodes.new("ShaderNodeMath")
+    seam_comb.operation = 'MINIMUM'
+    nt.links.new(seam_x.outputs["Fac"], seam_comb.inputs[0])
+    nt.links.new(seam_y.outputs["Fac"], seam_comb.inputs[1])
 
     seam_ramp = nt.nodes.new("ShaderNodeValToRGB")
     seam_ramp.color_ramp.elements[0].position = 0.0
-    seam_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    seam_ramp.color_ramp.elements[1].position = 0.07
+    seam_ramp.color_ramp.elements[0].color = (0.30, 0.28, 0.25, 1.0)
+    seam_ramp.color_ramp.elements[1].position = 0.08
     seam_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
-    nt.links.new(seam_wave.outputs["Fac"], seam_ramp.inputs["Fac"])
+    nt.links.new(seam_comb.outputs["Value"], seam_ramp.inputs["Fac"])
 
-    # Fine weave noise + weathered patches
+    # Damp sea-spray blotches & salt-weathered canvas mottling
     n_patch = nt.nodes.new("ShaderNodeTexNoise")
-    n_patch.inputs["Scale"].default_value = 3.2
-    n_patch.inputs["Detail"].default_value = 6.0
+    n_patch.inputs["Scale"].default_value = 2.8
+    n_patch.inputs["Detail"].default_value = 8.0
+    n_patch.inputs["Roughness"].default_value = 0.68
     nt.links.new(tc.outputs["UV"], n_patch.inputs["Vector"])
 
+    # Coarse heavy hemp cloth weave
     n_weave = nt.nodes.new("ShaderNodeTexNoise")
-    n_weave.inputs["Scale"].default_value = 140.0
-    n_weave.inputs["Detail"].default_value = 4.0
+    n_weave.inputs["Scale"].default_value = 220.0
+    n_weave.inputs["Detail"].default_value = 6.0
+    n_weave.inputs["Roughness"].default_value = 0.75
     nt.links.new(tc.outputs["UV"], n_weave.inputs["Vector"])
 
+    # Muted, dirty-cream storm canvas (no bright white plastic!)
     col_ramp = nt.nodes.new("ShaderNodeValToRGB")
-    col_ramp.color_ramp.elements[0].position = 0.2
-    col_ramp.color_ramp.elements[0].color = (0.58, 0.52, 0.42, 1.0)
-    col_ramp.color_ramp.elements[1].position = 0.85
-    col_ramp.color_ramp.elements[1].color = (0.82, 0.77, 0.67, 1.0)
+    col_ramp.color_ramp.elements[0].position = 0.22
+    col_ramp.color_ramp.elements[0].color = (0.26, 0.24, 0.21, 1.0)     # Damp dark salt stain
+    e_cm = col_ramp.color_ramp.elements.new(0.55)
+    e_cm.color = (0.41, 0.385, 0.34, 1.0)                              # Heavy unbleached canvas
+    col_ramp.color_ramp.elements[2].position = 0.86
+    col_ramp.color_ramp.elements[2].color = (0.54, 0.51, 0.45, 1.0)    # Weathered lighter patch
     nt.links.new(n_patch.outputs["Fac"], col_ramp.inputs["Fac"])
+
+    # Extra darkening along damp lower foot (UV.y near 0) & head (UV.y near 1)
+    edge_damp = nt.nodes.new("ShaderNodeMapRange")
+    edge_damp.clamp = True
+    edge_damp.inputs["From Min"].default_value = 0.0
+    edge_damp.inputs["From Max"].default_value = 0.35
+    edge_damp.inputs["To Min"].default_value = 0.72
+    edge_damp.inputs["To Max"].default_value = 1.0
+    nt.links.new(sep_uv.outputs["Y"], edge_damp.inputs["Value"])
 
     mix_seam = nt.nodes.new("ShaderNodeMix")
     mix_seam.data_type = 'RGBA'
     mix_seam.blend_type = 'MULTIPLY'
-    mix_seam.inputs["Factor"].default_value = 0.28
+    mix_seam.inputs["Factor"].default_value = 0.65
     nt.links.new(col_ramp.outputs["Color"], mix_seam.inputs["A"])
     nt.links.new(seam_ramp.outputs["Color"], mix_seam.inputs["B"])
 
-    nt.links.new(mix_seam.outputs["Result"], bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.86)
-    set_bsdf_input(bsdf, "Sheen Weight", 0.25)
-    set_bsdf_input(bsdf, "Sheen Roughness", 0.65)
-    set_bsdf_input(bsdf, "Subsurface Weight", 0.18)
-    set_bsdf_input(bsdf, "Subsurface Scale", 0.04)
+    mix_damp = nt.nodes.new("ShaderNodeMix")
+    mix_damp.data_type = 'RGBA'
+    mix_damp.blend_type = 'MULTIPLY'
+    mix_damp.inputs["Factor"].default_value = 0.80
+    nt.links.new(mix_seam.outputs["Result"], mix_damp.inputs["A"])
+    nt.links.new(edge_damp.outputs["Result"], mix_damp.inputs["B"])
+
+    # AO to carve deeper shadow recesses near yards, spars, and folds
+    ao_s = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao_s.inputs["Distance"].default_value = 1.8
+    nt.links.new(mix_damp.outputs["Result"], ao_s.inputs["Color"])
+    mix_sao = nt.nodes.new("ShaderNodeMix")
+    mix_sao.data_type = 'RGBA'
+    mix_sao.blend_type = 'MULTIPLY'
+    mix_sao.inputs["Factor"].default_value = 0.72
+    nt.links.new(mix_damp.outputs["Result"], mix_sao.inputs["A"])
+    nt.links.new(ao_s.outputs["AO"], mix_sao.inputs["B"])
+
+    nt.links.new(mix_sao.outputs["Result"], bsdf.inputs["Base Color"])
+    rmap_s = nt.nodes.new("ShaderNodeMapRange")
+    rmap_s.inputs["To Min"].default_value = 0.84
+    rmap_s.inputs["To Max"].default_value = 0.96
+    nt.links.new(n_patch.outputs["Fac"], rmap_s.inputs["Value"])
+    nt.links.new(rmap_s.outputs["Result"], bsdf.inputs["Roughness"])
+    set_bsdf_input(bsdf, "Sheen Weight", 0.30)
+    set_bsdf_input(bsdf, "Sheen Roughness", 0.78)
+    set_bsdf_input(bsdf, "Subsurface Weight", 0.08)
+    set_bsdf_input(bsdf, "Subsurface Scale", 0.03)
 
     mix_h = nt.nodes.new("ShaderNodeMix")
     mix_h.data_type = 'FLOAT'
-    mix_h.inputs["Factor"].default_value = 0.35
+    mix_h.inputs["Factor"].default_value = 0.50
     nt.links.new(seam_ramp.outputs["Color"], mix_h.inputs["A"])
     nt.links.new(n_weave.outputs["Fac"], mix_h.inputs["B"])
 
     bmp = nt.nodes.new("ShaderNodeBump")
-    bmp.inputs["Strength"].default_value = 0.22
-    bmp.inputs["Distance"].default_value = 0.008
+    bmp.inputs["Strength"].default_value = 0.36
+    bmp.inputs["Distance"].default_value = 0.012
     nt.links.new(mix_h.outputs["Result"], bmp.inputs["Height"])
     nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
 
-    # Translucent BSDF mix (0.30) for warm sunlit & cloud-backlit glow through sails
+    # Restrained Translucent BSDF (0.16) so backlit rim only softly filters through damp canvas
     translucent = nt.nodes.new("ShaderNodeBsdfTranslucent")
     translucent.location = (350, -320)
-    nt.links.new(mix_seam.outputs["Result"], translucent.inputs["Color"])
+    nt.links.new(mix_sao.outputs["Result"], translucent.inputs["Color"])
     nt.links.new(bmp.outputs["Normal"], translucent.inputs["Normal"])
 
     mix_shader = nt.nodes.new("ShaderNodeMixShader")
     mix_shader.location = (560, 0)
-    mix_shader.inputs["Fac"].default_value = 0.30
+    mix_shader.inputs["Fac"].default_value = 0.16
     nt.links.new(bsdf.outputs["BSDF"], mix_shader.inputs[1])
     nt.links.new(translucent.outputs["BSDF"], mix_shader.inputs[2])
     nt.links.new(mix_shader.outputs["Shader"], out.inputs["Surface"])
     mats["Mat_Sail_Canvas"] = mat
 
     # ------------------------------------------------------------------
-    # 5. Mat_Rope_Hemp — Matte weathered hemp rigging
+    # 5. Mat_Rope_Hemp — Tarred, wet weathered hemp rigging
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Rope_Hemp")
     tc = nt.nodes.new("ShaderNodeTexCoord")
@@ -510,75 +665,84 @@ def build_materials() -> dict:
     n_r.inputs["Detail"].default_value = 6.0
     nt.links.new(tc.outputs["Object"], n_r.inputs["Vector"])
     rr = nt.nodes.new("ShaderNodeValToRGB")
-    rr.color_ramp.elements[0].color = (0.09, 0.065, 0.04, 1.0)
-    rr.color_ramp.elements[1].color = (0.20, 0.15, 0.095, 1.0)
+    rr.color_ramp.elements[0].color = (0.032, 0.025, 0.018, 1.0)
+    rr.color_ramp.elements[1].color = (0.095, 0.075, 0.052, 1.0)
     nt.links.new(n_r.outputs["Fac"], rr.inputs["Fac"])
     nt.links.new(rr.outputs["Color"], bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.90)
+    set_bsdf_input(bsdf, "Roughness", 0.92)
     mats["Mat_Rope_Hemp"] = mat
 
     # ------------------------------------------------------------------
-    # 6. Mat_Cannon_Iron — Dark cast iron with metallic patina
+    # 6. Mat_Cannon_Iron — Wet salt-pitted dark cast iron
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Cannon_Iron")
     tc = nt.nodes.new("ShaderNodeTexCoord")
     n_i = nt.nodes.new("ShaderNodeTexNoise")
-    n_i.inputs["Scale"].default_value = 18.0
-    n_i.inputs["Detail"].default_value = 8.0
+    n_i.inputs["Scale"].default_value = 22.0
+    n_i.inputs["Detail"].default_value = 9.0
     nt.links.new(tc.outputs["Object"], n_i.inputs["Vector"])
     ri = nt.nodes.new("ShaderNodeValToRGB")
-    ri.color_ramp.elements[0].color = (0.035, 0.038, 0.042, 1.0)
-    ri.color_ramp.elements[1].color = (0.11, 0.115, 0.12, 1.0)
+    ri.color_ramp.elements[0].color = (0.020, 0.022, 0.025, 1.0)
+    ri.color_ramp.elements[1].color = (0.068, 0.072, 0.076, 1.0)
     nt.links.new(n_i.outputs["Fac"], ri.inputs["Fac"])
     nt.links.new(ri.outputs["Color"], bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Metallic", 0.90)
+    set_bsdf_input(bsdf, "Metallic", 0.88)
     rm = nt.nodes.new("ShaderNodeMapRange")
-    rm.inputs["To Min"].default_value = 0.35
-    rm.inputs["To Max"].default_value = 0.52
+    rm.inputs["To Min"].default_value = 0.34
+    rm.inputs["To Max"].default_value = 0.56
     nt.links.new(n_i.outputs["Fac"], rm.inputs["Value"])
     nt.links.new(rm.outputs["Result"], bsdf.inputs["Roughness"])
+    set_bsdf_input(bsdf, "Coat Weight", 0.35)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.16)
     bmp = nt.nodes.new("ShaderNodeBump")
-    bmp.inputs["Strength"].default_value = 0.16
-    bmp.inputs["Distance"].default_value = 0.006
+    bmp.inputs["Strength"].default_value = 0.24
+    bmp.inputs["Distance"].default_value = 0.008
     nt.links.new(n_i.outputs["Fac"], bmp.inputs["Height"])
     nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
     mats["Mat_Cannon_Iron"] = mat
 
     # ------------------------------------------------------------------
-    # 7. Mat_Brass — Aged gilded brass for stern carvings & figurehead
+    # 7. Mat_Brass — Tarnished, salt-corroded antique bronze/brass (not bright gold!)
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Brass")
     tc = nt.nodes.new("ShaderNodeTexCoord")
     n_b = nt.nodes.new("ShaderNodeTexNoise")
-    n_b.inputs["Scale"].default_value = 14.0
-    n_b.inputs["Detail"].default_value = 6.0
+    n_b.inputs["Scale"].default_value = 16.0
+    n_b.inputs["Detail"].default_value = 7.0
     nt.links.new(tc.outputs["Object"], n_b.inputs["Vector"])
     rb = nt.nodes.new("ShaderNodeValToRGB")
-    rb.color_ramp.elements[0].color = (0.45, 0.30, 0.08, 1.0)
-    rb.color_ramp.elements[1].color = (0.85, 0.64, 0.20, 1.0)
+    rb.color_ramp.elements[0].color = (0.12, 0.085, 0.030, 1.0)
+    rb.color_ramp.elements[1].color = (0.32, 0.225, 0.078, 1.0)
     nt.links.new(n_b.outputs["Fac"], rb.inputs["Fac"])
-    nt.links.new(rb.outputs["Color"], bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Metallic", 0.92)
-    set_bsdf_input(bsdf, "Roughness", 0.30)
+    ao_b = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao_b.inputs["Distance"].default_value = 0.8
+    nt.links.new(rb.outputs["Color"], ao_b.inputs["Color"])
+    mix_bao = nt.nodes.new("ShaderNodeMix")
+    mix_bao.data_type = 'RGBA'
+    mix_bao.blend_type = 'MULTIPLY'
+    mix_bao.inputs["Factor"].default_value = 0.78
+    nt.links.new(rb.outputs["Color"], mix_bao.inputs["A"])
+    nt.links.new(ao_b.outputs["AO"], mix_bao.inputs["B"])
+    nt.links.new(mix_bao.outputs["Result"], bsdf.inputs["Base Color"])
+    set_bsdf_input(bsdf, "Metallic", 0.85)
+    set_bsdf_input(bsdf, "Roughness", 0.44)
     mats["Mat_Brass"] = mat
 
     # ------------------------------------------------------------------
-    # 8. Mat_Stern_Glass — Reflective cabin glass with subtle warm glow
+    # 8. Mat_Stern_Glass — Moody wet cabin glass with restrained warm lantern glow
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Stern_Glass")
-    set_bsdf_input(bsdf, "Base Color", (0.04, 0.05, 0.06, 1.0))
-    set_bsdf_input(bsdf, "Roughness", 0.06)
+    set_bsdf_input(bsdf, "Base Color", (0.02, 0.028, 0.035, 1.0))
+    set_bsdf_input(bsdf, "Roughness", 0.08)
     set_bsdf_input(bsdf, "IOR", 1.52)
     set_bsdf_input(bsdf, "Coat Weight", 1.0)
-    set_bsdf_input(bsdf, "Coat Roughness", 0.02)
-    set_bsdf_input(bsdf, "Emission Color", (1.0, 0.56, 0.16, 1.0))
-    set_bsdf_input(bsdf, "Emission Strength", 0.72)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.04)
+    set_bsdf_input(bsdf, "Emission Color", (0.95, 0.48, 0.12, 1.0))
+    set_bsdf_input(bsdf, "Emission Strength", 0.42)
     mats["Mat_Stern_Glass"] = mat
 
     # ------------------------------------------------------------------
-    # 9. Mat_Ensign_Flag — Pure procedural 18th-c Red Ensign (no images!)
-    #    UV.x = 0 at hoist (flagstaff), 1 at fly; UV.y = 0 bottom, 1 top.
-    #    Canton occupies x in [0, 0.48], y in [0.50, 1.00].
+    # 9. Mat_Ensign_Flag — Rain-soaked, faded & salt-worn Red Ensign (pure nodes)
     # ------------------------------------------------------------------
     mat, nt, bsdf, out = _new_material("Mat_Ensign_Flag")
     tc = nt.nodes.new("ShaderNodeTexCoord")
@@ -600,23 +764,19 @@ def build_materials() -> dict:
                 nt.links.new(b, n.inputs[1])
         return n.outputs["Value"]
 
-    # Canton mask: (u < 0.48) * (v > 0.50)
     in_u = math_node('LESS_THAN', sep.outputs["X"], 0.48)
     in_v = math_node('GREATER_THAN', sep.outputs["Y"], 0.50)
     canton_mask = math_node('MULTIPLY', in_u, in_v)
 
-    # Local canton coords cu, cv in [0, 1]
     cu = math_node('DIVIDE', sep.outputs["X"], 0.48)
     cv = math_node('MULTIPLY', math_node('SUBTRACT', sep.outputs["Y"], 0.50), 2.0)
 
-    # Diagonals (St Andrew saltire): |cu - cv| and |cu + cv - 1|
     d1 = math_node('ABSOLUTE', math_node('SUBTRACT', cu, cv))
     d2 = math_node('ABSOLUTE', math_node('SUBTRACT', math_node('ADD', cu, cv), 1.0))
     dmin = math_node('MINIMUM', d1, d2)
     white_diag = math_node('LESS_THAN', dmin, 0.13)
     red_diag = math_node('LESS_THAN', dmin, 0.055)
 
-    # Orthogonal cross (St George): |cu - 0.5| and |cv - 0.5|
     cx = math_node('ABSOLUTE', math_node('SUBTRACT', cu, 0.5))
     cy = math_node('ABSOLUTE', math_node('SUBTRACT', cv, 0.5))
     cmin = math_node('MINIMUM', cx, cy)
@@ -637,9 +797,10 @@ def build_materials() -> dict:
             nt.links.new(col_b, m.inputs["B"])
         return m.outputs["Result"]
 
-    col_red = (0.48, 0.025, 0.025, 1.0)
-    col_blue = (0.015, 0.045, 0.22, 1.0)
-    col_white = (0.86, 0.84, 0.78, 1.0)
+    # Desaturated, wet, salt-faded ensign dyes (no bright toy red!)
+    col_red = (0.175, 0.025, 0.022, 1.0)
+    col_blue = (0.012, 0.026, 0.072, 1.0)
+    col_white = (0.40, 0.38, 0.34, 1.0)
 
     canton_col = mix_rgba(white_diag, col_blue, col_white)
     canton_col = mix_rgba(red_diag, canton_col, col_red)
@@ -647,147 +808,180 @@ def build_materials() -> dict:
     canton_col = mix_rgba(red_cross, canton_col, col_red)
     flag_col = mix_rgba(canton_mask, col_red, canton_col)
 
-    # Subtle fabric grain & weathering
+    # Rain-damp blotches + fabric weave
+    n_grime_f = nt.nodes.new("ShaderNodeTexNoise")
+    n_grime_f.inputs["Scale"].default_value = 4.2
+    n_grime_f.inputs["Detail"].default_value = 6.0
+    nt.links.new(tc.outputs["UV"], n_grime_f.inputs["Vector"])
+
+    grime_f_ramp = nt.nodes.new("ShaderNodeValToRGB")
+    grime_f_ramp.color_ramp.elements[0].position = 0.2
+    grime_f_ramp.color_ramp.elements[0].color = (0.58, 0.56, 0.54, 1.0)
+    grime_f_ramp.color_ramp.elements[1].position = 0.8
+    grime_f_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+    nt.links.new(n_grime_f.outputs["Fac"], grime_f_ramp.inputs["Fac"])
+
+    mix_fw = nt.nodes.new("ShaderNodeMix")
+    mix_fw.data_type = 'RGBA'
+    mix_fw.blend_type = 'MULTIPLY'
+    mix_fw.inputs["Factor"].default_value = 0.75
+    nt.links.new(flag_col, mix_fw.inputs["A"])
+    nt.links.new(grime_f_ramp.outputs["Color"], mix_fw.inputs["B"])
+
     n_f = nt.nodes.new("ShaderNodeTexNoise")
-    n_f.inputs["Scale"].default_value = 95.0
-    n_f.inputs["Detail"].default_value = 5.0
+    n_f.inputs["Scale"].default_value = 140.0
+    n_f.inputs["Detail"].default_value = 6.0
     nt.links.new(tc.outputs["UV"], n_f.inputs["Vector"])
 
-    nt.links.new(flag_col, bsdf.inputs["Base Color"])
-    set_bsdf_input(bsdf, "Roughness", 0.82)
-    set_bsdf_input(bsdf, "Sheen Weight", 0.35)
+    nt.links.new(mix_fw.outputs["Result"], bsdf.inputs["Base Color"])
+    set_bsdf_input(bsdf, "Roughness", 0.76)
+    set_bsdf_input(bsdf, "Coat Weight", 0.22)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.25)
+    set_bsdf_input(bsdf, "Sheen Weight", 0.30)
 
     bmp = nt.nodes.new("ShaderNodeBump")
-    bmp.inputs["Strength"].default_value = 0.18
-    bmp.inputs["Distance"].default_value = 0.005
+    bmp.inputs["Strength"].default_value = 0.30
+    bmp.inputs["Distance"].default_value = 0.008
     nt.links.new(n_f.outputs["Fac"], bmp.inputs["Height"])
     nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
 
     tr = nt.nodes.new("ShaderNodeBsdfTranslucent")
-    nt.links.new(flag_col, tr.inputs["Color"])
+    nt.links.new(mix_fw.outputs["Result"], tr.inputs["Color"])
     nt.links.new(bmp.outputs["Normal"], tr.inputs["Normal"])
     ms = nt.nodes.new("ShaderNodeMixShader")
-    ms.inputs["Fac"].default_value = 0.25
+    ms.inputs["Fac"].default_value = 0.16
     nt.links.new(bsdf.outputs["BSDF"], ms.inputs[1])
     nt.links.new(tr.outputs["BSDF"], ms.inputs[2])
     nt.links.new(ms.outputs["Shader"], out.inputs["Surface"])
     mats["Mat_Ensign_Flag"] = mat
 
     # ------------------------------------------------------------------
-    # 9b. Mat_Pennant_Red — Long crimson masthead pennant
+    # 9b. Mat_Pennant_Red — Weathered dark crimson masthead pennant
     # ------------------------------------------------------------------
     mat, nt, bsdf, out = _new_material("Mat_Pennant_Red")
-    set_bsdf_input(bsdf, "Base Color", (0.50, 0.025, 0.025, 1.0))
+    set_bsdf_input(bsdf, "Base Color", (0.18, 0.025, 0.022, 1.0))
     set_bsdf_input(bsdf, "Roughness", 0.80)
     tr = nt.nodes.new("ShaderNodeBsdfTranslucent")
-    tr.inputs["Color"].default_value = (0.55, 0.04, 0.03, 1.0)
+    tr.inputs["Color"].default_value = (0.20, 0.032, 0.026, 1.0)
     ms = nt.nodes.new("ShaderNodeMixShader")
-    ms.inputs["Fac"].default_value = 0.28
+    ms.inputs["Fac"].default_value = 0.16
     nt.links.new(bsdf.outputs["BSDF"], ms.inputs[1])
     nt.links.new(tr.outputs["BSDF"], ms.inputs[2])
     nt.links.new(ms.outputs["Shader"], out.inputs["Surface"])
     mats["Mat_Pennant_Red"] = mat
 
     # ------------------------------------------------------------------
-    # 10. Mat_Ocean — Dynamic STORM <-> SUNNY water + Ocean foam mask
+    # 10. Mat_Ocean — Frigid North Atlantic Storm Sea (3-scale ripples + lacy foam)
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Ocean")
-
-    w_val = nt.nodes.new("ShaderNodeValue")
-    w_val.name = "Weather_Factor"
-    w_val.label = "Weather_Factor (0=STORM, 1=SUNNY)"
-    w_val.outputs["Value"].default_value = 0.0 if CONFIG["WEATHER_PRESET"] == "STORM" else 1.0
-
-    # Deep water base color: STORM dark slate-teal vs SUNNY rich azure
-    mix_water = nt.nodes.new("ShaderNodeMix")
-    mix_water.data_type = 'RGBA'
-    mix_water.inputs["A"].default_value = (0.008, 0.022, 0.028, 1.0)  # STORM
-    mix_water.inputs["B"].default_value = (0.005, 0.055, 0.145, 1.0)  # SUNNY
-    nt.links.new(w_val.outputs["Value"], mix_water.inputs["Factor"])
-
-    # Ocean foam attribute + fine procedural noise
-    attr_foam = nt.nodes.new("ShaderNodeAttribute")
-    attr_foam.attribute_name = "foam"
 
     tc = nt.nodes.new("ShaderNodeTexCoord")
     mp_rip = nt.nodes.new("ShaderNodeMapping")
     mp_rip.name = "Ocean_Ripple_Mapping"
     nt.links.new(tc.outputs["Object"], mp_rip.inputs["Vector"])
 
-    n_foam = nt.nodes.new("ShaderNodeTexNoise")
-    n_foam.inputs["Scale"].default_value = 0.85
-    n_foam.inputs["Detail"].default_value = 9.0
-    n_foam.inputs["Roughness"].default_value = 0.72
-    nt.links.new(mp_rip.outputs["Vector"], n_foam.inputs["Vector"])
+    # Ocean foam attribute + wind-streaked lacy foam breakup
+    attr_foam = nt.nodes.new("ShaderNodeAttribute")
+    attr_foam.attribute_name = "foam"
+
+    mp_fstreak = nt.nodes.new("ShaderNodeMapping")
+    mp_fstreak.inputs["Scale"].default_value = (1.6, 0.55, 1.0)  # Wind-driven foam streaks
+    nt.links.new(mp_rip.outputs["Vector"], mp_fstreak.inputs["Vector"])
+
+    n_foam1 = nt.nodes.new("ShaderNodeTexNoise")
+    n_foam1.inputs["Scale"].default_value = 0.65
+    n_foam1.inputs["Detail"].default_value = 10.0
+    n_foam1.inputs["Roughness"].default_value = 0.74
+    n_foam1.inputs["Distortion"].default_value = 0.45
+    nt.links.new(mp_fstreak.outputs["Vector"], n_foam1.inputs["Vector"])
+
+    n_foam2 = nt.nodes.new("ShaderNodeTexNoise")
+    n_foam2.inputs["Scale"].default_value = 3.8
+    n_foam2.inputs["Detail"].default_value = 8.0
+    n_foam2.inputs["Roughness"].default_value = 0.72
+    nt.links.new(mp_rip.outputs["Vector"], n_foam2.inputs["Vector"])
+
+    mix_fn = nt.nodes.new("ShaderNodeMix")
+    mix_fn.data_type = 'FLOAT'
+    mix_fn.inputs["Factor"].default_value = 0.42
+    nt.links.new(n_foam1.outputs["Fac"], mix_fn.inputs["A"])
+    nt.links.new(n_foam2.outputs["Fac"], mix_fn.inputs["B"])
 
     foam_mul = nt.nodes.new("ShaderNodeMath")
     foam_mul.operation = 'MULTIPLY'
     nt.links.new(attr_foam.outputs["Fac"], foam_mul.inputs[0])
-    nt.links.new(n_foam.outputs["Fac"], foam_mul.inputs[1])
+    nt.links.new(mix_fn.outputs["Result"], foam_mul.inputs[1])
 
     foam_ramp = nt.nodes.new("ShaderNodeValToRGB")
-    foam_ramp.color_ramp.elements[0].position = 0.14
+    foam_ramp.color_ramp.elements[0].position = 0.11
     foam_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    foam_ramp.color_ramp.elements[1].position = 0.44
+    foam_ramp.color_ramp.elements[1].position = 0.42
     foam_ramp.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
     nt.links.new(foam_mul.outputs["Value"], foam_ramp.inputs["Fac"])
 
-    # Foam tint slightly grayer in storm, brighter white in sun
-    mix_foam_col = nt.nodes.new("ShaderNodeMix")
-    mix_foam_col.data_type = 'RGBA'
-    mix_foam_col.inputs["A"].default_value = (0.58, 0.63, 0.66, 1.0)
-    mix_foam_col.inputs["B"].default_value = (0.86, 0.90, 0.93, 1.0)
-    nt.links.new(w_val.outputs["Value"], mix_foam_col.inputs["Factor"])
-
+    # Deep North Atlantic storm charcoal-petrol -> muted cold foam
     final_col = nt.nodes.new("ShaderNodeMix")
     final_col.data_type = 'RGBA'
+    final_col.inputs["A"].default_value = (0.004, 0.013, 0.018, 1.0)
+    final_col.inputs["B"].default_value = (0.44, 0.49, 0.53, 1.0)
     nt.links.new(foam_ramp.outputs["Color"], final_col.inputs["Factor"])
-    nt.links.new(mix_water.outputs["Result"], final_col.inputs["A"])
-    nt.links.new(mix_foam_col.outputs["Result"], final_col.inputs["B"])
     nt.links.new(final_col.outputs["Result"], bsdf.inputs["Base Color"])
 
-    # Roughness: glossy sea (0.05-0.08) -> rough foam (0.78)
+    # Glossy storm swells (0.065) -> frothy matte foam (0.82)
     mix_rough = nt.nodes.new("ShaderNodeMix")
     mix_rough.data_type = 'FLOAT'
-    mix_rough.inputs["A"].default_value = 0.055
-    mix_rough.inputs["B"].default_value = 0.78
+    mix_rough.inputs["A"].default_value = 0.065
+    mix_rough.inputs["B"].default_value = 0.82
     nt.links.new(foam_ramp.outputs["Color"], mix_rough.inputs["Factor"])
     nt.links.new(mix_rough.outputs["Result"], bsdf.inputs["Roughness"])
 
     set_bsdf_input(bsdf, "IOR", 1.333)
-    set_bsdf_input(bsdf, "Specular IOR Level", 0.62)
-    set_bsdf_input(bsdf, "Coat Weight", 0.35)
-    set_bsdf_input(bsdf, "Coat Roughness", 0.03)
+    set_bsdf_input(bsdf, "Specular IOR Level", 0.58)
+    set_bsdf_input(bsdf, "Coat Weight", 0.28)
+    set_bsdf_input(bsdf, "Coat Roughness", 0.04)
 
-    # Dual-scale micro-ripple bump on top of Ocean geometry
+    # 3-Scale Secondary & Capillary Ripples for TRUE Massive Ocean Scale
     n_rip1 = nt.nodes.new("ShaderNodeTexNoise")
-    n_rip1.inputs["Scale"].default_value = 0.55
-    n_rip1.inputs["Detail"].default_value = 8.0
-    n_rip1.inputs["Roughness"].default_value = 0.58
+    n_rip1.inputs["Scale"].default_value = 0.45   # Secondary 2-3 m swells
+    n_rip1.inputs["Detail"].default_value = 9.0
+    n_rip1.inputs["Roughness"].default_value = 0.62
+    n_rip1.inputs["Distortion"].default_value = 0.25
     nt.links.new(mp_rip.outputs["Vector"], n_rip1.inputs["Vector"])
 
     n_rip2 = nt.nodes.new("ShaderNodeTexNoise")
-    n_rip2.inputs["Scale"].default_value = 2.8
-    n_rip2.inputs["Detail"].default_value = 6.0
-    n_rip2.inputs["Roughness"].default_value = 0.62
+    n_rip2.inputs["Scale"].default_value = 2.4    # Wind-driven chop (0.4 m)
+    n_rip2.inputs["Detail"].default_value = 8.0
+    n_rip2.inputs["Roughness"].default_value = 0.65
     nt.links.new(mp_rip.outputs["Vector"], n_rip2.inputs["Vector"])
 
-    mix_rip = nt.nodes.new("ShaderNodeMix")
-    mix_rip.data_type = 'FLOAT'
-    mix_rip.inputs["Factor"].default_value = 0.35
-    nt.links.new(n_rip1.outputs["Fac"], mix_rip.inputs["A"])
-    nt.links.new(n_rip2.outputs["Fac"], mix_rip.inputs["B"])
+    n_rip3 = nt.nodes.new("ShaderNodeTexNoise")
+    n_rip3.inputs["Scale"].default_value = 11.5   # Fine capillary micro-ripples (scale cue!)
+    n_rip3.inputs["Detail"].default_value = 6.0
+    n_rip3.inputs["Roughness"].default_value = 0.68
+    nt.links.new(mp_rip.outputs["Vector"], n_rip3.inputs["Vector"])
+
+    mix_r12 = nt.nodes.new("ShaderNodeMix")
+    mix_r12.data_type = 'FLOAT'
+    mix_r12.inputs["Factor"].default_value = 0.42
+    nt.links.new(n_rip1.outputs["Fac"], mix_r12.inputs["A"])
+    nt.links.new(n_rip2.outputs["Fac"], mix_r12.inputs["B"])
+
+    mix_r123 = nt.nodes.new("ShaderNodeMix")
+    mix_r123.data_type = 'FLOAT'
+    mix_r123.inputs["Factor"].default_value = 0.28
+    nt.links.new(mix_r12.outputs["Result"], mix_r123.inputs["A"])
+    nt.links.new(n_rip3.outputs["Fac"], mix_r123.inputs["B"])
 
     bmp = nt.nodes.new("ShaderNodeBump")
-    bmp.inputs["Strength"].default_value = 0.22
-    bmp.inputs["Distance"].default_value = 0.08
-    nt.links.new(mix_rip.outputs["Result"], bmp.inputs["Height"])
+    bmp.inputs["Strength"].default_value = 0.48
+    bmp.inputs["Distance"].default_value = 0.12
+    nt.links.new(mix_r123.outputs["Result"], bmp.inputs["Height"])
     nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
 
     mats["Mat_Ocean"] = mat
 
     # ------------------------------------------------------------------
-    # 11. Mat_Wake_Foam — Animated V-wake & bow wave alpha foam shader
+    # 11. Mat_Wake_Foam — Streaky, choppy storm whitewater bow & Kelvin wake
     # ------------------------------------------------------------------
     mat, nt, bsdf, _ = _new_material("Mat_Wake_Foam")
     if hasattr(mat, "blend_method"):
@@ -797,20 +991,18 @@ def build_materials() -> dict:
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(tc.outputs["UV"], sep.inputs["Vector"])
 
-    # Animated scrolling mapping for trailing turbulence
     mp_w = nt.nodes.new("ShaderNodeMapping")
     mp_w.name = "Wake_Scroll_Mapping"
-    mp_w.inputs["Scale"].default_value = (4.0, 12.0, 1.0)
+    mp_w.inputs["Scale"].default_value = (6.5, 16.0, 1.0)
     nt.links.new(tc.outputs["UV"], mp_w.inputs["Vector"])
 
     n_w1 = nt.nodes.new("ShaderNodeTexNoise")
-    n_w1.inputs["Scale"].default_value = 2.6
-    n_w1.inputs["Detail"].default_value = 9.0
-    n_w1.inputs["Roughness"].default_value = 0.68
+    n_w1.inputs["Scale"].default_value = 3.2
+    n_w1.inputs["Detail"].default_value = 10.0
+    n_w1.inputs["Roughness"].default_value = 0.72
+    n_w1.inputs["Distortion"].default_value = 0.45
     nt.links.new(mp_w.outputs["Vector"], n_w1.inputs["Vector"])
 
-    # UV.x: 0..1 across wake width (0.5 is centerline), UV.y: 0=stern end -> 1=bow
-    # V-arms peak along |u - 0.5| ~ 0.14 + (1 - v) * 0.28, plus centerline stern wash
     def m_op(op, a, b=None):
         n = nt.nodes.new("ShaderNodeMath")
         n.operation = op
@@ -827,38 +1019,33 @@ def build_materials() -> dict:
 
     u_abs = m_op('ABSOLUTE', m_op('SUBTRACT', sep.outputs["X"], 0.5))
     one_minus_v = m_op('SUBTRACT', 1.0, sep.outputs["Y"])
-    # Ideal Kelvin arm radial position
     arm_pos = m_op('ADD', 0.075, m_op('MULTIPLY', one_minus_v, 0.30))
     arm_dist = m_op('ABSOLUTE', m_op('SUBTRACT', u_abs, arm_pos))
-    arm_mask = m_op('SUBTRACT', 1.0, m_op('MINIMUM', 1.0, m_op('DIVIDE', arm_dist, 0.10)))
+    arm_mask = m_op('SUBTRACT', 1.0, m_op('MINIMUM', 1.0, m_op('DIVIDE', arm_dist, 0.09)))
 
-    # Bow foam & hull side wash near v > 0.52 and narrow u_abs
     bow_mask = m_op('MULTIPLY',
-                    m_op('GREATER_THAN', sep.outputs["Y"], 0.48),
-                    m_op('SUBTRACT', 1.0, m_op('MINIMUM', 1.0, m_op('DIVIDE', u_abs, 0.16))))
+                    m_op('GREATER_THAN', sep.outputs["Y"], 0.50),
+                    m_op('SUBTRACT', 1.0, m_op('MINIMUM', 1.0, m_op('DIVIDE', u_abs, 0.15))))
 
-    # Center turbulent wash trailing behind stern (v < 0.6)
     center_wash = m_op('MULTIPLY',
-                       m_op('SUBTRACT', 1.0, m_op('MINIMUM', 1.0, m_op('DIVIDE', u_abs, 0.14))),
-                       0.55)
+                       m_op('SUBTRACT', 1.0, m_op('MINIMUM', 1.0, m_op('DIVIDE', u_abs, 0.13))),
+                       0.52)
 
     combined = m_op('MAXIMUM', m_op('MAXIMUM', arm_mask, bow_mask), center_wash)
-
-    # Fade smoothly at aft edge (v->0) and bow tip (v->1)
     aft_fade = m_op('MINIMUM', 1.0, m_op('MULTIPLY', sep.outputs["Y"], 2.8))
     bow_fade = m_op('MINIMUM', 1.0, m_op('MULTIPLY', one_minus_v, 14.0))
     shaped = m_op('MULTIPLY', combined, m_op('MULTIPLY', aft_fade, bow_fade))
 
     noisy_foam = m_op('MULTIPLY', shaped, n_w1.outputs["Fac"])
     alpha_ramp = nt.nodes.new("ShaderNodeValToRGB")
-    alpha_ramp.color_ramp.elements[0].position = 0.14
+    alpha_ramp.color_ramp.elements[0].position = 0.18
     alpha_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    alpha_ramp.color_ramp.elements[1].position = 0.58
-    alpha_ramp.color_ramp.elements[1].color = (0.85, 0.85, 0.85, 1.0)
+    alpha_ramp.color_ramp.elements[1].position = 0.62
+    alpha_ramp.color_ramp.elements[1].color = (0.80, 0.80, 0.80, 1.0)
     nt.links.new(noisy_foam, alpha_ramp.inputs["Fac"])
 
-    set_bsdf_input(bsdf, "Base Color", (0.76, 0.81, 0.84, 1.0))
-    set_bsdf_input(bsdf, "Roughness", 0.78)
+    set_bsdf_input(bsdf, "Base Color", (0.48, 0.53, 0.57, 1.0))
+    set_bsdf_input(bsdf, "Roughness", 0.82)
     nt.links.new(alpha_ramp.outputs["Color"], bsdf.inputs["Alpha"])
 
     mats["Mat_Wake_Foam"] = mat
@@ -1610,11 +1797,15 @@ def _build_square_sail(name: str, top_port: Vector, top_stbd: Vector,
             p.z += arch
 
             # Asymmetric wind belly (slightly fuller leeward)
-            asym = 1.0 + 0.14 * (u - 0.5)
-            bell = (math.sin(u * math.pi) ** 0.82) * (math.sin(v * math.pi) ** 0.72) * asym
-            # Subtle vertical gore scallops along cloth panels
-            panel_scallop = 0.035 * abs(math.sin(u * math.pi * 7.0)) * math.sin(v * math.pi)
-            p += billow_dir * (belly_depth * bell + panel_scallop)
+            asym = 1.0 + 0.16 * (u - 0.5)
+            bell = (math.sin(u * math.pi) ** 0.82) * (math.sin(v * math.pi) ** 0.70) * asym
+            # Vertical gore scallops + diagonal clew tension creases for realistic deep folds
+            panel_scallop = 0.055 * abs(math.sin(u * math.pi * 7.0)) * math.sin(v * math.pi)
+            crease = (
+                0.085 * math.sin((u * 3.8 + v * 4.5) * math.pi)
+                + 0.065 * math.sin(((1.0 - u) * 3.4 + v * 5.0) * math.pi)
+            ) * (math.sin(u * math.pi) * math.sin(v * math.pi))
+            p += billow_dir * (belly_depth * bell + panel_scallop + crease)
 
             # Subtle leech edge curl inward
             edge_tuck = 0.08 * (1.0 - math.sin(u * math.pi)) * math.sin(v * math.pi)
@@ -2033,22 +2224,21 @@ def build_flags(cols: dict, mats: dict, ship_root, hull_info: dict, rig_info: di
 # 10. OCEAN, SEAMLESS HORIZON RING & KELVIN WAKE / BOW WAVE
 # ==============================================================================
 def build_ocean_and_wake(cols: dict, mats: dict, ship_root) -> dict:
-    log_step("Ocean & Wake", "Generating Ocean modifier mesh, horizon extension & foaming V-wake")
+    log_step("Ocean & Wake", "Generating massive North Atlantic storm ocean, horizon extension & wake")
     col = cols["COL_Ocean"]
 
     # ------------------------------------------------------------------
-    # A. Main Animated Ocean Mesh (centered at origin!)
+    # A. Main Animated Ocean Mesh (centered at origin, massive storm swell scale)
     # ------------------------------------------------------------------
-    spatial_size = 64
+    spatial_size = 76
     repeats = max(3, int(round(CONFIG["OCEAN_SIZE"] / spatial_size)))
     if repeats % 2 == 0:
-        repeats += 1  # Odd repeat count centers cleanly
+        repeats += 1
 
     bm_oc = bmesh.new()
     bmesh.ops.create_grid(bm_oc, x_segments=1, y_segments=1, size=1.0)
     ocean_obj = create_mesh_object("Ocean_Mesh", bm_oc, col, None, mats["Mat_Ocean"], smooth=True)
 
-    # IMPORTANT: Blender's OCEAN modifier repeats in +X and +Y from [-spatial/2 .. spatial*(rep-0.5)]
     offset = -spatial_size * (repeats - 1) * 0.5
     ocean_obj.location = (offset, offset, 0.0)
 
@@ -2059,39 +2249,37 @@ def build_ocean_and_wake(cols: dict, mats: dict, ship_root) -> dict:
     oc_mod.repeat_y = repeats
     oc_mod.viewport_resolution = CONFIG["OCEAN_VIEWPORT_RES"]
     oc_mod.resolution = CONFIG["OCEAN_RENDER_RES"]
-    oc_mod.depth = 180.0
-    oc_mod.choppiness = 1.55
-    oc_mod.wave_scale = 1.95 * CONFIG["WIND_STRENGTH"]
-    oc_mod.wave_scale_min = 0.08
-    oc_mod.wind_velocity = 10.8 * CONFIG["WIND_STRENGTH"]
-    oc_mod.wave_alignment = 0.35
-    oc_mod.wave_direction = math.radians(25.0)
-    oc_mod.damping = 0.45
+    oc_mod.depth = 220.0
+    oc_mod.choppiness = 1.68
+    oc_mod.wave_scale = 2.45 * CONFIG["WIND_STRENGTH"]
+    oc_mod.wave_scale_min = 0.06
+    oc_mod.wind_velocity = 13.8 * CONFIG["WIND_STRENGTH"]
+    oc_mod.wave_alignment = 0.42
+    oc_mod.wave_direction = math.radians(24.0)
+    oc_mod.damping = 0.42
     oc_mod.use_foam = True
     oc_mod.foam_layer_name = "foam"
-    oc_mod.foam_coverage = 0.16
+    oc_mod.foam_coverage = 0.24
 
-    # Smooth ocean wave time evolution + forward ship travel illusion
     oc_mod.time = 1.0
     oc_mod.keyframe_insert(data_path="time", frame=1)
-    oc_mod.time = 1.0 + (CONFIG["TOTAL_FRAMES"] / CONFIG["FPS"]) * 1.15
+    oc_mod.time = 1.0 + (CONFIG["TOTAL_FRAMES"] / CONFIG["FPS"]) * 1.25
     oc_mod.keyframe_insert(data_path="time", frame=CONFIG["TOTAL_FRAMES"])
 
-    # Also animate Ocean ripple mapping slightly along -Y for forward speed sense
     nt_oc = mats["Mat_Ocean"].node_tree
     mp_rip = nt_oc.nodes.get("Ocean_Ripple_Mapping")
     if mp_rip:
         mp_rip.inputs["Location"].default_value = (0.0, 0.0, 0.0)
         mp_rip.inputs["Location"].keyframe_insert("default_value", frame=1)
-        mp_rip.inputs["Location"].default_value = (0.0, 42.0, 0.0)
+        mp_rip.inputs["Location"].default_value = (0.0, 48.0, 0.0)
         mp_rip.inputs["Location"].keyframe_insert("default_value", frame=CONFIG["TOTAL_FRAMES"])
 
     # ------------------------------------------------------------------
-    # B. Seamless Outer Horizon Ring (extends water out to 1600 m)
+    # B. Seamless Outer Horizon Ring (extends water out to 1800 m into fog)
     # ------------------------------------------------------------------
     half_oc = spatial_size * repeats * 0.5
-    inner_r = half_oc - 4.0
-    outer_r = 1600.0
+    inner_r = half_oc - 5.0
+    outer_r = 1800.0
     bm_ring = bmesh.new()
     n_seg = 64
     inner_v = []
@@ -2099,8 +2287,8 @@ def build_ocean_and_wake(cols: dict, mats: dict, ship_root) -> dict:
     for i in range(n_seg):
         a = 2.0 * math.pi * i / n_seg
         ca, sa = math.cos(a), math.sin(a)
-        inner_v.append(bm_ring.verts.new(Vector((ca * inner_r, sa * inner_r, -0.18))))
-        outer_v.append(bm_ring.verts.new(Vector((ca * outer_r, sa * outer_r, -0.25))))
+        inner_v.append(bm_ring.verts.new(Vector((ca * inner_r, sa * inner_r, -0.22))))
+        outer_v.append(bm_ring.verts.new(Vector((ca * outer_r, sa * outer_r, -0.30))))
     for i in range(n_seg):
         ni = (i + 1) % n_seg
         bm_ring.faces.new((inner_v[i], outer_v[i], outer_v[ni], inner_v[ni]))
@@ -2112,19 +2300,17 @@ def build_ocean_and_wake(cols: dict, mats: dict, ship_root) -> dict:
     bm_wk = bmesh.new()
     uv_wk = bm_wk.loops.layers.uv.new("UVMap")
     nx_w, ny_w = 34, 48
-    y_aft, y_bow = -82.0, 17.5
+    y_aft, y_bow = -88.0, 17.8
     grid_w = []
     for j in range(ny_w):
-        v = j / (ny_w - 1)  # 0 far aft -> 1 bow tip
+        v = j / (ny_w - 1)
         y = y_aft + (y_bow - y_aft) * v
-        # Width widens smoothly behind the ship in a classic Kelvin V
-        half_w = 5.2 + (1.0 - v) * 26.0
+        half_w = 5.0 + (1.0 - v) * 28.0
         row = []
         for i in range(nx_w):
             u = i / (nx_w - 1)
             x = (-1.0 + 2.0 * u) * half_w
-            # Slight bow wave crest near stem
-            bow_crest = 0.42 * math.exp(-((y - 13.5) ** 2) / 14.0) * math.exp(-(x ** 2) / 18.0)
+            bow_crest = 0.50 * math.exp(-((y - 13.5) ** 2) / 14.0) * math.exp(-(x ** 2) / 18.0)
             row.append(bm_wk.verts.new(Vector((x, y, 0.14 + bow_crest))))
         grid_w.append(row)
     for j in range(ny_w - 1):
@@ -2138,14 +2324,12 @@ def build_ocean_and_wake(cols: dict, mats: dict, ship_root) -> dict:
             f.loops[3][uv_wk].uv = (u0, v1)
 
     wake_obj = create_mesh_object("Ship_Wake_Foam", bm_wk, col, None, mats["Mat_Wake_Foam"], smooth=True)
-    # Follow ship horizontal X/Y position without pitching/rolling deep underwater
     c_loc = wake_obj.constraints.new('COPY_LOCATION')
     c_loc.target = ship_root
     c_loc.use_x = True
     c_loc.use_y = True
     c_loc.use_z = False
 
-    # Project wake gently onto ocean waves so foam hugs crests & troughs
     sw = wake_obj.modifiers.new("Wake_Hug_Ocean", type='SHRINKWRAP')
     sw.wrap_method = 'PROJECT'
     sw.use_project_z = True
@@ -2154,16 +2338,14 @@ def build_ocean_and_wake(cols: dict, mats: dict, ship_root) -> dict:
     sw.target = ocean_obj
     sw.offset = 0.08
 
-    # Animate wake foam scrolling aft along UV.y
     nt_wk = mats["Mat_Wake_Foam"].node_tree
     mp_wk = nt_wk.nodes.get("Wake_Scroll_Mapping")
     if mp_wk:
         mp_wk.inputs["Location"].default_value = (0.0, 0.0, 0.0)
         mp_wk.inputs["Location"].keyframe_insert("default_value", frame=1)
-        mp_wk.inputs["Location"].default_value = (0.0, 14.0, 0.0)
+        mp_wk.inputs["Location"].default_value = (0.0, 16.0, 0.0)
         mp_wk.inputs["Location"].keyframe_insert("default_value", frame=CONFIG["TOTAL_FRAMES"])
 
-    # Make linear interpolation for ocean & wake texture scrolling
     for item in (ocean_obj, mats["Mat_Ocean"].node_tree, mats["Mat_Wake_Foam"].node_tree):
         if item.animation_data and item.animation_data.action:
             for fc in item.animation_data.action.fcurves:
@@ -2174,52 +2356,46 @@ def build_ocean_and_wake(cols: dict, mats: dict, ship_root) -> dict:
 
 
 # ==============================================================================
-# 11. WEATHER PRESETS (STORM & SUNNY), PROCEDURAL WORLD SKY & LIGHTING
+# 11. PURE STORM ENVIRONMENT, VOLUMETRIC SEA FOG & LIGHTING
 # ==============================================================================
 def build_environment_and_lighting(cols: dict, mats: dict) -> dict:
-    log_step("Environment", "Setting up STORM & SUNNY procedural sky shaders, lighting & weather transition")
+    log_step("Environment", "Building pure STORM overcast sky, distance-clamped Volume Scatter & rim lighting")
     col = cols["COL_Environment"]
     scene = bpy.context.scene
 
     # ------------------------------------------------------------------
-    # A. Procedural Dual-Weather World Shader
+    # A. Pure Storm World Shader + Distance-Clamped Volumetric Sea Fog
     # ------------------------------------------------------------------
-    world = bpy.data.worlds.new("World_Ocean_Sky")
+    world = bpy.data.worlds.new("World_Storm_Ocean")
     scene.world = world
     world.use_nodes = True
     nt = world.node_tree
     nt.nodes.clear()
 
     out = nt.nodes.new("ShaderNodeOutputWorld")
-    out.location = (900, 0)
+    out.location = (950, 0)
     bg = nt.nodes.new("ShaderNodeBackground")
-    bg.location = (650, 0)
+    bg.location = (680, 120)
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
-
-    w_val = nt.nodes.new("ShaderNodeValue")
-    w_val.name = "Weather_Factor"
-    w_val.label = "Weather_Factor (0=STORM, 1=SUNNY)"
-    init_wf = 0.0 if CONFIG["WEATHER_PRESET"] == "STORM" else 1.0
-    w_val.outputs["Value"].default_value = init_wf
 
     tc = nt.nodes.new("ShaderNodeTexCoord")
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(tc.outputs["Generated"], sep.inputs["Vector"])
 
-    # Horizon elevation ramp [0..1]
+    # Soft dense fog band lifting smoothly from horizon up into heavy cloud deck
     elev = nt.nodes.new("ShaderNodeMapRange")
     elev.clamp = True
-    elev.inputs["From Min"].default_value = 0.01
-    elev.inputs["From Max"].default_value = 0.28
+    elev.inputs["From Min"].default_value = 0.02
+    elev.inputs["From Max"].default_value = 0.24
     nt.links.new(sep.outputs["Z"], elev.inputs["Value"])
 
-    # Perspective cloud-plane coordinates: (X / (|Z|+0.14), Y / (|Z|+0.14), 0)
+    # Perspective storm-cloud plane coordinates: (X / (|Z|+0.13), Y / (|Z|+0.13), 0)
     z_abs = nt.nodes.new("ShaderNodeMath")
     z_abs.operation = 'ABSOLUTE'
     nt.links.new(sep.outputs["Z"], z_abs.inputs[0])
     z_pad = nt.nodes.new("ShaderNodeMath")
     z_pad.operation = 'ADD'
-    z_pad.inputs[1].default_value = 0.14
+    z_pad.inputs[1].default_value = 0.13
     nt.links.new(z_abs.outputs["Value"], z_pad.inputs[0])
 
     cx_div = nt.nodes.new("ShaderNodeMath")
@@ -2236,220 +2412,166 @@ def build_environment_and_lighting(cols: dict, mats: dict) -> dict:
     nt.links.new(cx_div.outputs["Value"], cloud_vec.inputs["X"])
     nt.links.new(cy_div.outputs["Value"], cloud_vec.inputs["Y"])
 
-    # ---- STORM SKY: Perspective brooding clouds with bright silver-grey breaks ----
+    # Heavy multi-layered leaden storm clouds
     n_st1 = nt.nodes.new("ShaderNodeTexNoise")
-    n_st1.inputs["Scale"].default_value = 0.42
-    n_st1.inputs["Detail"].default_value = 6.5
-    n_st1.inputs["Roughness"].default_value = 0.62
-    n_st1.inputs["Distortion"].default_value = 0.75
+    n_st1.inputs["Scale"].default_value = 0.36
+    n_st1.inputs["Detail"].default_value = 7.5
+    n_st1.inputs["Roughness"].default_value = 0.66
+    n_st1.inputs["Distortion"].default_value = 0.90
     nt.links.new(cloud_vec.outputs["Vector"], n_st1.inputs["Vector"])
 
     n_st2 = nt.nodes.new("ShaderNodeTexNoise")
-    n_st2.inputs["Scale"].default_value = 1.45
-    n_st2.inputs["Detail"].default_value = 5.0
-    n_st2.inputs["Distortion"].default_value = 0.45
+    n_st2.inputs["Scale"].default_value = 1.35
+    n_st2.inputs["Detail"].default_value = 6.0
+    n_st2.inputs["Roughness"].default_value = 0.65
+    n_st2.inputs["Distortion"].default_value = 0.55
     nt.links.new(cloud_vec.outputs["Vector"], n_st2.inputs["Vector"])
 
     mix_st_n = nt.nodes.new("ShaderNodeMix")
     mix_st_n.data_type = 'FLOAT'
-    mix_st_n.inputs["Factor"].default_value = 0.35
+    mix_st_n.inputs["Factor"].default_value = 0.38
     nt.links.new(n_st1.outputs["Fac"], mix_st_n.inputs["A"])
     nt.links.new(n_st2.outputs["Fac"], mix_st_n.inputs["B"])
 
     st_cloud_ramp = nt.nodes.new("ShaderNodeValToRGB")
-    st_cloud_ramp.color_ramp.elements[0].position = 0.32
-    st_cloud_ramp.color_ramp.elements[0].color = (0.038, 0.058, 0.085, 1.0)  # Deep brooding storm base
+    st_cloud_ramp.color_ramp.elements[0].position = 0.30
+    st_cloud_ramp.color_ramp.elements[0].color = (0.025, 0.038, 0.055, 1.0)   # Heavy dark storm belly
     e_mid = st_cloud_ramp.color_ramp.elements.new(0.56)
-    e_mid.color = (0.135, 0.175, 0.225, 1.0)                                 # Steel-blue overcast
-    st_cloud_ramp.color_ramp.elements[2].position = 0.76
-    st_cloud_ramp.color_ramp.elements[2].color = (0.58, 0.63, 0.69, 1.0)     # Luminous silver cloud break
+    e_mid.color = (0.095, 0.125, 0.160, 1.0)                                  # Cold slate-blue overcast
+    st_cloud_ramp.color_ramp.elements[2].position = 0.80
+    st_cloud_ramp.color_ramp.elements[2].color = (0.38, 0.43, 0.49, 1.0)      # Muted silver break
     nt.links.new(mix_st_n.outputs["Result"], st_cloud_ramp.inputs["Fac"])
 
-    # Soft horizon haze blend only right along horizon band
+    # Cold sea-fog horizon band matching Compositor Mist Pass
     st_horiz = nt.nodes.new("ShaderNodeMix")
     st_horiz.data_type = 'RGBA'
-    st_horiz.inputs["A"].default_value = (0.14, 0.18, 0.23, 1.0)
+    st_horiz.inputs["A"].default_value = (0.115, 0.148, 0.185, 1.0)
     nt.links.new(elev.outputs["Result"], st_horiz.inputs["Factor"])
     nt.links.new(st_cloud_ramp.outputs["Color"], st_horiz.inputs["B"])
 
-    # ---- SUNNY SKY: Clear cobalt-to-pale-azure gradient + wispy cirrus clouds ----
-    sun_grad = nt.nodes.new("ShaderNodeValToRGB")
-    sun_grad.color_ramp.elements[0].position = 0.0
-    sun_grad.color_ramp.elements[0].color = (0.45, 0.72, 0.95, 1.0)  # Pale horizon azure
-    e_s = sun_grad.color_ramp.elements.new(0.40)
-    e_s.color = (0.10, 0.38, 0.80, 1.0)
-    sun_grad.color_ramp.elements[2].position = 0.95
-    sun_grad.color_ramp.elements[2].color = (0.03, 0.14, 0.48, 1.0)  # Deep zenith cobalt
-    nt.links.new(elev.outputs["Result"], sun_grad.inputs["Fac"])
+    nt.links.new(st_horiz.outputs["Result"], bg.inputs["Color"])
+    bg.inputs["Strength"].default_value = 2.05
 
-    n_cir = nt.nodes.new("ShaderNodeTexNoise")
-    n_cir.inputs["Scale"].default_value = 0.55
-    n_cir.inputs["Detail"].default_value = 6.0
-    n_cir.inputs["Distortion"].default_value = 0.9
-    nt.links.new(cloud_vec.outputs["Vector"], n_cir.inputs["Vector"])
+    # Bounded Homogeneous Volumetric Sea-Fog Box (replaces infinite World Volume so
+    # distant sky & sun rays are NEVER extinguished, and Cycles renders 6x faster!)
+    if CONFIG.get("USE_VOLUMETRIC_FOG", True):
+        bm_fog = bmesh.new()
+        create_box_bm(bm_fog, (420.0, 420.0, 90.0), (0.0, 0.0, 36.0), mat_idx=0)
+        fog_mat = bpy.data.materials.new("Mat_Storm_Volumetric_Fog")
+        fog_mat.use_nodes = True
+        fnt = fog_mat.node_tree
+        fnt.nodes.clear()
+        f_out = fnt.nodes.new("ShaderNodeOutputMaterial")
+        f_out.location = (400, 0)
+        vol_sc = fnt.nodes.new("ShaderNodeVolumeScatter")
+        vol_sc.location = (120, 0)
+        vol_sc.inputs["Color"].default_value = (0.48, 0.56, 0.64, 1.0)
+        vol_sc.inputs["Density"].default_value = 0.0014
+        vol_sc.inputs["Anisotropy"].default_value = 0.55
+        fnt.links.new(vol_sc.outputs["Volume"], f_out.inputs["Volume"])
 
-    cir_ramp = nt.nodes.new("ShaderNodeValToRGB")
-    cir_ramp.color_ramp.elements[0].position = 0.56
-    cir_ramp.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
-    cir_ramp.color_ramp.elements[1].position = 0.80
-    cir_ramp.color_ramp.elements[1].color = (0.48, 0.48, 0.48, 1.0)
-    nt.links.new(n_cir.outputs["Fac"], cir_ramp.inputs["Fac"])
-
-    sun_sky = nt.nodes.new("ShaderNodeMix")
-    sun_sky.data_type = 'RGBA'
-    sun_sky.inputs["B"].default_value = (0.96, 0.98, 1.0, 1.0)
-    nt.links.new(cir_ramp.outputs["Color"], sun_sky.inputs["Factor"])
-    nt.links.new(sun_grad.outputs["Color"], sun_sky.inputs["A"])
-
-    # ---- BLEND STORM <-> SUNNY SKY ----
-    sky_mix = nt.nodes.new("ShaderNodeMix")
-    sky_mix.data_type = 'RGBA'
-    nt.links.new(w_val.outputs["Value"], sky_mix.inputs["Factor"])
-    nt.links.new(st_horiz.outputs["Result"], sky_mix.inputs["A"])
-    nt.links.new(sun_sky.outputs["Result"], sky_mix.inputs["B"])
-    nt.links.new(sky_mix.outputs["Result"], bg.inputs["Color"])
-
-    # Background strength: 1.25 in STORM -> 1.85 in SUNNY
-    str_map = nt.nodes.new("ShaderNodeMapRange")
-    str_map.inputs["To Min"].default_value = 1.25
-    str_map.inputs["To Max"].default_value = 1.85
-    nt.links.new(w_val.outputs["Value"], str_map.inputs["Value"])
-    nt.links.new(str_map.outputs["Result"], bg.inputs["Strength"])
+        fog_obj = create_mesh_object("Storm_Fog_Volume", bm_fog, col, None, fog_mat, smooth=False)
+        fog_obj.display_type = 'WIRE'
+        # Let sky/sunlight pass straight through without darkening the ocean or hull
+        if hasattr(fog_obj, "visible_shadow"):
+            fog_obj.visible_shadow = False
+            fog_obj.visible_diffuse = False
+            fog_obj.visible_glossy = False
+            fog_obj.visible_transmission = False
 
     # ------------------------------------------------------------------
-    # B. Key Sun Light (shifts between muted cloud-break rim & bright warm sun)
+    # B. Muted Storm Back-Rim Light piercing a single cloud break + Cold Sea Fill
     # ------------------------------------------------------------------
-    sun_data = bpy.data.lights.new(name="Sun_Key", type='SUN')
-    sun_obj = bpy.data.objects.new(name="Sun_Key", object_data=sun_data)
+    sun_data = bpy.data.lights.new(name="Sun_Storm_Break", type='SUN')
+    sun_data.energy = 3.6
+    sun_data.color = (0.85, 0.90, 0.97)
+    sun_data.angle = math.radians(10.5)  # Soft overcast cloud-break diffusion
+    sun_obj = bpy.data.objects.new(name="Sun_Storm_Break", object_data=sun_data)
+    # Low side-quarter back-rim to sculpt wet oak sheen, sail folds & silver wave glints
+    sun_obj.rotation_euler = Euler((math.radians(66.0), 0.0, math.radians(126.0)), 'XYZ')
     link_obj(sun_obj, col)
 
-    # Subtle cool storm fill/rim light for wet hull sheen & sail silhouette
-    rim_data = bpy.data.lights.new(name="Storm_Rim_Light", type='SUN')
-    rim_data.energy = 0.75
-    rim_data.color = (0.72, 0.83, 0.96)
-    rim_data.angle = math.radians(16.0)
-    rim_obj = bpy.data.objects.new(name="Storm_Rim_Light", object_data=rim_data)
-    rim_obj.rotation_euler = Euler((math.radians(66.0), 0.0, math.radians(-140.0)), 'XYZ')
+    # Soft cold overcast fill from opposite sea horizon so broadside planks & gunports read clearly
+    rim_data = bpy.data.lights.new(name="Storm_Cold_Fill", type='SUN')
+    rim_data.energy = 1.45
+    rim_data.color = (0.70, 0.80, 0.92)
+    rim_data.angle = math.radians(24.0)
+    rim_obj = bpy.data.objects.new(name="Storm_Cold_Fill", object_data=rim_data)
+    rim_obj.rotation_euler = Euler((math.radians(52.0), 0.0, math.radians(-48.0)), 'XYZ')
     link_obj(rim_obj, col)
-
-    # Helper to apply or keyframe weather state (wf: 0.0=STORM, 1.0=SUNNY)
-    ocean_w_val = mats["Mat_Ocean"].node_tree.nodes.get("Weather_Factor")
-
-    def apply_weather_state(wf: float, frame: int = None):
-        # Lerp parameters between STORM (0.0) and SUNNY (1.0)
-        sun_data.energy = 1.85 * (1.0 - wf) + 5.8 * wf
-        sun_data.color = (
-            0.85 * (1.0 - wf) + 1.00 * wf,
-            0.90 * (1.0 - wf) + 0.95 * wf,
-            0.97 * (1.0 - wf) + 0.86 * wf,
-        )
-        sun_data.angle = math.radians(9.0 * (1.0 - wf) + 0.9 * wf)
-        # In storm: dramatic low cloud-break rim; in sunny: crisp higher daylight angle
-        rot_x = math.radians(64.0 * (1.0 - wf) + 38.0 * wf)
-        rot_z = math.radians(135.0 * (1.0 - wf) + 58.0 * wf)
-        sun_obj.rotation_euler = Euler((rot_x, 0.0, rot_z), 'XYZ')
-        rim_data.energy = 0.85 * (1.0 - wf) + 0.15 * wf
-
-        w_val.outputs["Value"].default_value = wf
-        if ocean_w_val:
-            ocean_w_val.outputs["Value"].default_value = wf
-
-        if frame is not None:
-            sun_data.keyframe_insert("energy", frame=frame)
-            sun_data.keyframe_insert("color", frame=frame)
-            sun_data.keyframe_insert("angle", frame=frame)
-            sun_obj.keyframe_insert("rotation_euler", frame=frame)
-            rim_data.keyframe_insert("energy", frame=frame)
-            w_val.outputs["Value"].keyframe_insert("default_value", frame=frame)
-            if ocean_w_val:
-                ocean_w_val.outputs["Value"].keyframe_insert("default_value", frame=frame)
-
-    if CONFIG["ANIMATE_WEATHER_SWITCH"]:
-        tf = CONFIG["TOTAL_FRAMES"]
-        # 0-27%: STORM | 27-36%: -> SUNNY | 36-62%: SUNNY | 62-72%: -> STORM | 72-100%: STORM
-        keyframes = [
-            (1, 0.0),
-            (int(tf * 0.27), 0.0),
-            (int(tf * 0.36), 1.0),
-            (int(tf * 0.62), 1.0),
-            (int(tf * 0.72), 0.0),
-            (tf, 0.0),
-        ]
-        for fr, wf in keyframes:
-            apply_weather_state(wf, frame=fr)
-    else:
-        apply_weather_state(init_wf, frame=None)
 
     return {"world": world, "sun": sun_obj, "rim": rim_obj}
 
 
 # ==============================================================================
-# 12. SHIP MOTION (HEAVE, PITCH, ROLL) & CINEMATIC CAMERA ORBIT
+# 12. SHIP MOTION (HEAVE, PITCH, ROLL) & CINEMATIC 58mm SEA-LEVEL CAMERA ORBIT
 # ==============================================================================
 def animate_ship_and_camera(cols: dict, ship_root) -> dict:
-    log_step("Animation & Camera", "Animating frigate heave/pitch/roll & 4-act cinematic camera orbit")
+    log_step("Animation & Camera", "Animating heavy storm pitch/roll & low sea-level 58mm camera orbit")
     col = cols["COL_Cameras"]
     tf = CONFIG["TOTAL_FRAMES"]
     fps = CONFIG["FPS"]
 
     # ------------------------------------------------------------------
-    # A. Ship_Root Harmonic Heave, Pitch (X) & Roll (Y) with phase shift
+    # A. Heavy Ship_Root Storm Motion (Heave, Pitch X & Roll Y)
     # ------------------------------------------------------------------
     step = 6
     for fr in range(1, tf + 1, step):
         t = (fr - 1) / float(fps)
-        heave = 0.44 * math.sin(t * 1.15) + 0.12 * math.sin(t * 2.35 + 0.7)
-        pitch = math.radians(2.15 * math.sin(t * 1.15 + 0.55) + 0.45 * math.sin(t * 2.1))
-        roll = math.radians(4.35 * math.sin(t * 0.82 + 1.35) + 0.65 * math.sin(t * 1.75))
-        yaw = math.radians(0.85 * math.sin(t * 0.42))
+        heave = 0.52 * math.sin(t * 1.05) + 0.14 * math.sin(t * 2.15 + 0.7)
+        pitch = math.radians(2.45 * math.sin(t * 1.05 + 0.55) + 0.45 * math.sin(t * 1.95))
+        roll = math.radians(4.85 * math.sin(t * 0.78 + 1.35) + 0.70 * math.sin(t * 1.65))
+        yaw = math.radians(0.85 * math.sin(t * 0.40))
 
         ship_root.location = (0.0, 0.0, heave)
         ship_root.rotation_euler = Euler((pitch, roll, yaw), 'XYZ')
         ship_root.keyframe_insert("location", frame=fr)
         ship_root.keyframe_insert("rotation_euler", frame=fr)
 
-    # Ensure final frame is keyframed
     if tf % step != 1:
         t = (tf - 1) / float(fps)
-        ship_root.location = (0.0, 0.0, 0.44 * math.sin(t * 1.15))
+        ship_root.location = (0.0, 0.0, 0.52 * math.sin(t * 1.05))
         ship_root.rotation_euler = Euler((
-            math.radians(2.15 * math.sin(t * 1.15 + 0.55)),
-            math.radians(4.35 * math.sin(t * 0.82 + 1.35)),
-            math.radians(0.85 * math.sin(t * 0.42)),
+            math.radians(2.45 * math.sin(t * 1.05 + 0.55)),
+            math.radians(4.85 * math.sin(t * 0.78 + 1.35)),
+            math.radians(0.85 * math.sin(t * 0.40)),
         ), 'XYZ')
         ship_root.keyframe_insert("location", frame=tf)
         ship_root.keyframe_insert("rotation_euler", frame=tf)
 
     # ------------------------------------------------------------------
-    # B. Camera Target Empty (parented to Ship_Root at Z ~10.8 m for full-rig framing)
+    # B. Camera Target Empty (parented to Ship_Root)
     # ------------------------------------------------------------------
     cam_target = bpy.data.objects.new("Cam_Target", None)
     cam_target.empty_display_type = 'PLAIN_AXES'
     cam_target.empty_display_size = 1.5
     link_obj(cam_target, col, ship_root)
 
-    # Balanced vertical target so entire ship from waterline to mainmast pennant fits cleanly
     target_keys = [
-        (1, (0.0, 0.5, 11.2)),
-        (int(tf * 0.25), (0.0, 1.0, 11.0)),
-        (int(tf * 0.45), (0.0, -1.0, 7.5)),   # High aerial view centers hull + wake
-        (int(tf * 0.62), (0.0, 8.2, 8.2)),    # Focus on bow, bowsprit & backlit jibs
-        (int(tf * 0.74), (0.0, 4.0, 9.8)),
-        (int(tf * 0.88), (0.0, -1.5, 10.6)),  # Full stern gallery, sails & ensign
-        (tf, (0.0, -0.5, 11.0)),
+        (1, (0.0, 1.0, 12.2)),
+        (int(tf * 0.25), (0.0, 1.8, 12.0)),
+        (int(tf * 0.50), (0.0, 5.5, 10.4)),
+        (int(tf * 0.75), (0.0, 0.0, 11.4)),
+        (tf, (0.0, -1.5, 11.8)),
     ]
     for fr, loc in target_keys:
         cam_target.location = loc
         cam_target.keyframe_insert("location", frame=fr)
 
     # ------------------------------------------------------------------
-    # C. Main Cinematic Camera with TRACK_TO & 4-Act Orbital Path
+    # C. Main Cinema Camera (58mm tele, low sea-level perspective, subtle DoF f/8)
     # ------------------------------------------------------------------
     cam_data = bpy.data.cameras.new("Main_Camera")
-    cam_data.lens = 36.0
+    cam_data.lens = CONFIG.get("CAMERA_LENS_MM", 58.0)
     cam_data.sensor_width = 36.0
     cam_data.clip_start = 0.2
     cam_data.clip_end = 3500.0
+    # Subtle realistic cinema lens DoF (high f-stop 8.0 avoids toy tilt-shift blur!)
+    cam_data.dof.use_dof = True
+    cam_data.dof.focus_object = cam_target
+    cam_data.dof.aperture_fstop = 8.0
+    cam_data.dof.aperture_blades = 7
+
     cam_obj = bpy.data.objects.new("Main_Camera", cam_data)
     link_obj(cam_obj, col)
     bpy.context.scene.camera = cam_obj
@@ -2459,27 +2581,21 @@ def animate_ship_and_camera(cols: dict, ship_root) -> dict:
     track.track_axis = 'TRACK_NEGATIVE_Z'
     track.up_axis = 'UP_Y'
 
-    # 4-Act orbital trajectory framing full ship silhouette from waves to pennant:
-    # 0-25%  : Low broadside profile above stormy waves
-    # 25-50% : Crane up to elevated 3/4 view (during SUNNY transition)
-    # 50-75% : Dramatic low swoop close to bowsprit, figurehead & backlit jibs
-    # 75-100%: Wide sweeping stern pull-back returning to storm
+    # Low sea-level sweeping orbit calibrated for 58mm lens (monumental ship scale!)
     cam_keys = [
-        (1, (58.0, -11.0, 6.2)),
-        (int(tf * 0.14), (55.0, 8.0, 7.8)),
-        (int(tf * 0.25), (48.0, 26.0, 14.5)),
-        (int(tf * 0.38), (40.0, 38.0, 29.0)),
-        (int(tf * 0.50), (24.0, 46.0, 32.0)),
-        (int(tf * 0.62), (-25.0, 29.0, 5.4)),
-        (int(tf * 0.74), (-42.0, 8.0, 8.2)),
-        (int(tf * 0.87), (-46.0, -34.0, 12.0)),
-        (tf, (26.0, -56.0, 14.0)),
+        (1, (95.0, -18.0, 5.4)),
+        (int(tf * 0.14), (91.0, 16.0, 5.8)),
+        (int(tf * 0.28), (68.0, 60.0, 7.4)),
+        (int(tf * 0.44), (18.0, 82.0, 9.2)),
+        (int(tf * 0.60), (-52.0, 58.0, 5.0)),
+        (int(tf * 0.75), (-76.0, 14.0, 6.2)),
+        (int(tf * 0.88), (-70.0, -60.0, 8.2)),
+        (tf, (40.0, -86.0, 8.5)),
     ]
     for fr, loc in cam_keys:
         cam_obj.location = loc
         cam_obj.keyframe_insert("location", frame=fr)
 
-    # Smooth Bezier easing for cinematic camera & ship motion
     for obj in (ship_root, cam_target, cam_obj):
         if obj.animation_data and obj.animation_data.action:
             for fc in obj.animation_data.action.fcurves:
@@ -2492,10 +2608,10 @@ def animate_ship_and_camera(cols: dict, ship_root) -> dict:
 
 
 # ==============================================================================
-# 13. RENDER SETTINGS, COLOR MANAGEMENT (AgX) & COMPOSITOR (MIST + GLARE)
+# 13. RENDER SETTINGS, COLOR MANAGEMENT (AgX) & COMPOSITOR (DENSE MIST + GLARE)
 # ==============================================================================
 def configure_render_and_compositor() -> None:
-    log_step("Render & Compositor", "Configuring Cycles/EEVEE, AgX color management, Mist & Glare")
+    log_step("Render & Compositor", "Configuring Cycles, AgX, dense atmospheric Mist Pass & Glare")
     scene = bpy.context.scene
     scene.frame_start = 1
     scene.frame_end = CONFIG["TOTAL_FRAMES"]
@@ -2505,7 +2621,6 @@ def configure_render_and_compositor() -> None:
     scene.render.resolution_y = CONFIG["RENDER_RES_Y"]
     scene.render.resolution_percentage = 100
 
-    # Safe Render Engine selection (supports Blender 4.0 EEVEE & 4.2+ EEVEE_NEXT)
     req_engine = CONFIG["RENDER_ENGINE"]
     if req_engine == "CYCLES":
         scene.render.engine = 'CYCLES'
@@ -2517,6 +2632,9 @@ def configure_render_and_compositor() -> None:
         scene.cycles.glossy_bounces = 4
         scene.cycles.transmission_bounces = 4
         scene.cycles.transparent_max_bounces = 8
+        scene.cycles.volume_bounces = 0
+        if hasattr(scene.cycles, "volume_step_rate"):
+            scene.cycles.volume_step_rate = 2.5
         if CONFIG["USE_CPU_DENOISE"]:
             avail_denoisers = []
             if "denoiser" in scene.cycles.bl_rna.properties:
@@ -2535,7 +2653,6 @@ def configure_render_and_compositor() -> None:
             except Exception:
                 continue
 
-    # Color Management: AgX - Medium High Contrast with safe Filmic fallback
     vs = scene.view_settings
     for vt_name, look_name in (
         ("AgX", "AgX - Medium High Contrast"),
@@ -2551,86 +2668,78 @@ def configure_render_and_compositor() -> None:
             break
         except Exception:
             continue
-    vs.exposure = 0.0
+    vs.exposure = 0.35
     vs.gamma = 1.0
 
-    # Enable Mist Pass for clean atmospheric horizon haze (zero fireflies!)
+    # Dense atmospheric Mist Pass: subtly reduces distant mast/sail contrast and dissolves horizon
     view_layer = scene.view_layers[0]
     view_layer.use_pass_mist = True
-    scene.world.mist_settings.start = 85.0
-    scene.world.mist_settings.depth = 720.0
+    scene.world.mist_settings.start = 26.0
+    scene.world.mist_settings.depth = 260.0
     scene.world.mist_settings.falloff = 'QUADRATIC'
 
-    # Compositor: Weather-matched Mist horizon fade + Fog Glow Glare + subtle vignette
     scene.use_nodes = True
     ct = scene.node_tree
     ct.nodes.clear()
 
     rl = ct.nodes.new("CompositorNodeRLayers")
-    rl.location = (-500, 0)
+    rl.location = (-520, 0)
+
+    # Shape mist pass gently: subtle veil on ship depth, dense sea-fog at horizon
+    mist_pow = ct.nodes.new("CompositorNodeMath")
+    mist_pow.operation = 'POWER'
+    mist_pow.inputs[1].default_value = 0.82
+    mist_pow.location = (-320, -180)
+    if "Mist" in rl.outputs:
+        ct.links.new(rl.outputs["Mist"], mist_pow.inputs[0])
 
     mist_mul = ct.nodes.new("CompositorNodeMath")
     mist_mul.operation = 'MULTIPLY'
-    mist_mul.inputs[1].default_value = 0.48
-    mist_mul.location = (-250, -180)
-    if "Mist" in rl.outputs:
-        ct.links.new(rl.outputs["Mist"], mist_mul.inputs[0])
+    mist_mul.use_clamp = True
+    mist_mul.inputs[1].default_value = 0.86
+    mist_mul.location = (-160, -180)
+    ct.links.new(mist_pow.outputs["Value"], mist_mul.inputs[0])
 
     mist_mix = ct.nodes.new("CompositorNodeMixRGB")
     mist_mix.blend_type = 'MIX'
-    storm_mist = (0.15, 0.19, 0.24, 1.0)
-    sunny_mist = (0.50, 0.72, 0.92, 1.0)
-    mist_mix.inputs[2].default_value = storm_mist if CONFIG["WEATHER_PRESET"] == "STORM" else sunny_mist
-    mist_mix.location = (-40, 0)
+    mist_mix.inputs[2].default_value = (0.115, 0.148, 0.185, 1.0)
+    mist_mix.location = (20, 0)
     ct.links.new(mist_mul.outputs["Value"], mist_mix.inputs["Fac"])
     ct.links.new(rl.outputs["Image"], mist_mix.inputs[1])
 
-    if CONFIG["ANIMATE_WEATHER_SWITCH"]:
-        tf = CONFIG["TOTAL_FRAMES"]
-        for fr, col_m in (
-            (1, storm_mist),
-            (int(tf * 0.27), storm_mist),
-            (int(tf * 0.36), sunny_mist),
-            (int(tf * 0.62), sunny_mist),
-            (int(tf * 0.72), storm_mist),
-            (tf, storm_mist),
-        ):
-            mist_mix.inputs[2].default_value = col_m
-            mist_mix.inputs[2].keyframe_insert("default_value", frame=fr)
-
-    # Subtle Fog Glow Glare for water speculars & cabin lanterns
+    # Subtle Fog Glow for cold silver water speculars & cabin oil-lamps
     glare = ct.nodes.new("CompositorNodeGlare")
     glare.glare_type = 'FOG_GLOW'
     glare.quality = 'HIGH'
-    glare.threshold = 1.15
-    glare.mix = -0.86  # Subtle ~0.14 glow contribution
+    glare.threshold = 1.05
+    glare.mix = -0.88
     glare.size = 7
-    glare.location = (180, 0)
+    glare.location = (220, 0)
     ct.links.new(mist_mix.outputs["Image"], glare.inputs["Image"])
 
-    # Gentle cinematic vignette
+    # Soft cinematic vignette
     ellipse = ct.nodes.new("CompositorNodeEllipseMask")
-    ellipse.width = 0.88
-    ellipse.height = 0.85
-    ellipse.location = (-40, -340)
+    ellipse.width = 0.86
+    ellipse.height = 0.84
+    ellipse.location = (20, -340)
 
     blur = ct.nodes.new("CompositorNodeBlur")
     blur.filter_type = 'FAST_GAUSS'
     blur.use_relative = True
-    blur.factor_x = 28.0
-    blur.factor_y = 28.0
-    blur.location = (180, -340)
+    blur.factor_x = 30.0
+    blur.factor_y = 30.0
+    blur.location = (220, -340)
     ct.links.new(ellipse.outputs["Mask"], blur.inputs["Image"])
 
     vig_mix = ct.nodes.new("CompositorNodeMixRGB")
     vig_mix.blend_type = 'MULTIPLY'
-    vig_mix.inputs["Fac"].default_value = 0.22
-    vig_mix.location = (420, 0)
+    vig_mix.inputs["Fac"].default_value = 0.28
+    vig_mix.location = (440, 0)
     ct.links.new(glare.outputs["Image"], vig_mix.inputs[1])
     ct.links.new(blur.outputs["Image"], vig_mix.inputs[2])
 
     comp_out = ct.nodes.new("CompositorNodeComposite")
-    comp_out.location = (660, 0)
+    comp_out.location = (680, 0)
     ct.links.new(vig_mix.outputs["Image"], comp_out.inputs["Image"])
 
 
@@ -2638,14 +2747,13 @@ def configure_render_and_compositor() -> None:
 # 14. MAIN ENTRY POINT
 # ==============================================================================
 def build_frigate_scene() -> None:
-    log_step("Start", f"Building 18th-c Frigate Scene (Preset={CONFIG['WEATHER_PRESET']}, "
-                      f"Switch={CONFIG['ANIMATE_WEATHER_SWITCH']}, Frames={CONFIG['TOTAL_FRAMES']})")
+    log_step("Start", f"Building 18th-c Storm Frigate Scene (Lens={CONFIG['CAMERA_LENS_MM']}mm, "
+                      f"VolFog={CONFIG['USE_VOLUMETRIC_FOG']}, Frames={CONFIG['TOTAL_FRAMES']})")
 
     clear_scene()
     cols = create_collections()
     mats = build_materials()
 
-    # Master Ship Controller
     ship_root = bpy.data.objects.new("Ship_Root", None)
     ship_root.empty_display_type = 'ARROWS'
     ship_root.empty_display_size = 3.0
@@ -2668,7 +2776,7 @@ def build_frigate_scene() -> None:
         bpy.ops.wm.save_as_mainfile(filepath=CONFIG["SAVE_BLEND_PATH"])
         log_step("Saved", CONFIG["SAVE_BLEND_PATH"])
 
-    log_step("Done", "Scene constructed successfully! Ready to preview or render.")
+    log_step("Done", "Storm frigate scene constructed successfully! Ready to preview or render.")
 
 
 if __name__ == "__main__":
